@@ -1,6 +1,6 @@
-# Deskboard
+# Edu by DeenJourney
 
-Deskboard is an all-in-one interactive teaching, live whiteboard, classroom management, and AI education platform built with React, Vite, TypeScript, Express, WebSockets, and SQLite (`better-sqlite3`).
+Edu by DeenJourney is an all-in-one interactive teaching, live whiteboard, classroom management, and AI education platform built with React, Vite, TypeScript, Express, WebSockets, and SQLite (`better-sqlite3`).
 
 ## Local Development
 
@@ -13,7 +13,7 @@ Copy `.env.example` to `.env` and configure your environment variables before st
 
 ## Deploy
 
-Deskboard runs as a single Node.js service (Express + WebSockets + built Vite frontend in `dist/`), ready for Render, Railway, or Google Cloud Run.
+Edu by DeenJourney runs as a single Node.js service (Express + WebSockets + built Vite frontend in `dist/`), ready for Render, Railway, or Google Cloud Run.
 
 - **Build command:** `npm install && npm run build`
 - **Start command:** `npm start`
