@@ -1,0 +1,626 @@
+diff -ruN -x data -x README.md -x .env.example -x .gitignore proj/package.json b/package.json
+--- proj/package.json	2026-12-02 15:36:14.000000000 +0530
++++ b/package.json	2026-12-03 13:43:56.172496986 +0530
+@@ -5,7 +5,7 @@
+   "type": "module",
+   "scripts": {
+     "dev": "tsx server.ts",
+-    "start": "node server.ts",
++    "start": "NODE_ENV=production tsx server.ts",
+     "build": "vite build",
+     "preview": "vite preview",
+     "clean": "rm -rf dist server.js",
+@@ -29,7 +29,8 @@
+     "react": "^19.0.1",
+     "react-dom": "^19.0.1",
+     "vite": "^8.3.0",
+-    "ws": "^8.23.1"
++    "ws": "^8.23.1",
++    "tsx": "^4.21.0"
+   },
+   "devDependencies": {
+     "@types/node": "^22.14.0",
+@@ -38,7 +39,6 @@
+     "autoprefixer": "^10.4.21",
+     "esbuild": "^0.25.0",
+     "tailwindcss": "^4.3.3",
+-    "tsx": "^4.21.0",
+     "typescript": "^7.0.2",
+     "@types/express": "^4.17.21"
+   }
+diff -ruN -x data -x README.md -x .env.example -x .gitignore proj/server/auth.ts b/server/auth.ts
+--- proj/server/auth.ts	2026-12-02 15:36:14.000000000 +0530
++++ b/server/auth.ts	2026-12-02 21:09:37.426439108 +0530
+@@ -1,13 +1,34 @@
+ import crypto from 'crypto';
++import fs from 'fs';
+ import path from 'path';
++import { fileURLToPath } from 'url';
++import { db } from './database';
+ import type { Request, Response, NextFunction } from 'express';
+ import type { UserRole } from '../src/types';
+ 
+-// Session signing key: reads process.env.SESSION_SECRET with an in-memory random fallback
+-const SESSION_SECRET =
+-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+-    ? process.env.SESSION_SECRET
+-    : crypto.randomBytes(32).toString('hex');
++// Session signing key. Uses SESSION_SECRET when set; otherwise a random key is generated ONCE and
++// persisted in data/.session_secret so users are not logged out every time the server restarts.
++function loadSessionSecret(): string {
++  const fromEnv = process.env.SESSION_SECRET;
++  if (fromEnv && fromEnv.length >= 16) return fromEnv;
++  const dataDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
++  const file = path.join(dataDir, '.session_secret');
++  try {
++    const existing = fs.readFileSync(file, 'utf8').trim();
++    if (existing.length >= 32) return existing;
++  } catch {
++    // fall through and create
++  }
++  const fresh = crypto.randomBytes(32).toString('hex');
++  try {
++    fs.mkdirSync(dataDir, { recursive: true });
++    fs.writeFileSync(file, fresh, { mode: 0o600 });
++  } catch {
++    // read-only filesystem: fall back to an in-memory key
++  }
++  return fresh;
++}
++const SESSION_SECRET = loadSessionSecret();
+ 
+ export interface SessionPayload {
+   uid: string;
+@@ -84,6 +105,21 @@
+   }
+ }
+ 
++/**
++ * Re-checks the account in the database so suspended/deleted users lose access immediately
++ * instead of keeping a valid 7-day token.
++ */
++function isAccountActive(payload: SessionPayload): boolean {
++  try {
++    const uid = payload.role === 'parent' ? payload.studentUid : payload.uid;
++    if (!uid) return false;
++    const row: any = db.prepare('SELECT status FROM users WHERE id = ?').get(uid);
++    return Boolean(row) && row.status !== 'suspended';
++  } catch {
++    return false;
++  }
++}
++
+ export function extractBearerToken(req: Request): string | null {
+   const header = req.headers.authorization;
+   if (!header || !header.startsWith('Bearer ')) return null;
+@@ -94,7 +130,7 @@
+   const token = extractBearerToken(req);
+   if (token) {
+     const payload = verifySessionToken(token);
+-    if (payload) {
++    if (payload && isAccountActive(payload)) {
+       req.authUser = payload;
+     }
+   }
+@@ -104,7 +140,7 @@
+ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+   const token = extractBearerToken(req);
+   const payload = token ? verifySessionToken(token) : null;
+-  if (!payload) {
++  if (!payload || !isAccountActive(payload)) {
+     return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+   }
+   req.authUser = payload;
+@@ -115,7 +151,7 @@
+   return (req: AuthedRequest, res: Response, next: NextFunction) => {
+     const token = extractBearerToken(req);
+     const payload = token ? verifySessionToken(token) : null;
+-    if (!payload) {
++    if (!payload || !isAccountActive(payload)) {
+       return res.status(401).json({ error: 'Authentication required.' });
+     }
+     if (!allowed.includes(payload.role)) {
+@@ -131,6 +167,13 @@
+  */
+ export function createRateLimiter(options: { windowMs: number; max: number; keyPrefix: string }) {
+   const hits = new Map<string, number[]>();
++  // Periodically drop idle keys so the map cannot grow without bound.
++  setInterval(() => {
++    const cutoff = Date.now() - options.windowMs;
++    for (const [k, list] of hits) {
++      if (!list.length || list[list.length - 1] <= cutoff) hits.delete(k);
++    }
++  }, Math.max(30_000, options.windowMs)).unref();
+   return (req: AuthedRequest, res: Response, next: NextFunction) => {
+     const identity = req.authUser?.uid || req.ip || 'unknown';
+     const key = `${options.keyPrefix}:${identity}`;
+@@ -175,3 +218,23 @@
+     return '';
+   }
+ }
++
++/**
++ * Short-lived signed tokens for media URLs (<video>/<img> tags cannot send Authorization headers).
++ */
++export function signMediaToken(resource: string, ttlMs = 2 * 60 * 60 * 1000): string {
++  const exp = Date.now() + ttlMs;
++  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(`${resource}|${exp}`).digest('base64url');
++  return `${exp}.${sig}`;
++}
++
++export function verifyMediaToken(resource: string, token: unknown): boolean {
++  if (typeof token !== 'string') return false;
++  const [expStr, sig] = token.split('.');
++  const exp = Number(expStr);
++  if (!sig || !Number.isFinite(exp) || Date.now() > exp) return false;
++  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(`${resource}|${exp}`).digest('base64url');
++  const a = Buffer.from(sig);
++  const b = Buffer.from(expected);
++  return a.length === b.length && crypto.timingSafeEqual(a, b);
++}
+diff -ruN -x data -x README.md -x .env.example -x .gitignore proj/server.ts b/server.ts
+--- proj/server.ts	2026-12-02 15:36:14.000000000 +0530
++++ b/server.ts	2026-12-03 13:43:56.173850676 +0530
+@@ -24,6 +24,8 @@
+   requireAuth,
+   requireRole,
+   createRateLimiter,
++  signMediaToken,
++  verifyMediaToken,
+   resolveSafeFilePath,
+   sanitizeHttpUrl,
+   type AuthedRequest,
+@@ -103,6 +105,35 @@
+   return db.prepare('SELECT * FROM classrooms WHERE id = ?').get(id);
+ }
+ 
++/**
++ * Single source of truth for "may this signed-in user enter / read this classroom?".
++ * Used by REST routes and the WebSocket join so the rules cannot drift apart.
++ */
++function canAccessClassroom(
++  u: { uid: string; role: UserRole; instituteId: string | null; studentUid?: string },
++  cls: any
++): boolean {
++  if (!cls) return false;
++  if (u.role === 'founder') return true;
++  if (u.role === 'parent') return false; // parents are read-only report users, never live-room participants
++  if (cls.owner_uid === u.uid) return true;
++  const sameInstitute = Boolean(u.instituteId && cls.institute_id && cls.institute_id === u.instituteId);
++  if (u.role === 'institute' || u.role === 'teacher') return sameInstitute;
++  if (u.role === 'student') {
++    if (sameInstitute) return true;
++    return Boolean(
++      db
++        .prepare('SELECT 1 FROM classroom_enrollments WHERE classroom_id = ? AND student_uid = ?')
++        .get(cls.id, u.uid)
++    );
++  }
++  return false;
++}
++
++function isInstructorRole(role: UserRole) {
++  return role === 'teacher' || role === 'founder' || role === 'institute';
++}
++
+ function serializeClassroom(row: any) {
+   const activeSet = roomClients.get(row.id);
+   const uniqueUids = new Set<string>();
+@@ -277,6 +308,10 @@
+   }));
+ }
+ 
++function canSeeMessage(msg: { senderUid: string; recipientUid: string | null }, uid: string, role: UserRole) {
++  return !msg.recipientUid || msg.senderUid === uid || msg.recipientUid === uid || isInstructorRole(role);
++}
++
+ function broadcastToRoom(classroomId: string, payload: unknown, excludeWs?: WebSocket) {
+   const clients = roomClients.get(classroomId);
+   if (!clients) return;
+@@ -325,6 +360,16 @@
+ 
+ async function startServer() {
+   const app = express();
++  // Behind Render/Cloud Run/Netlify-style proxies, req.ip is otherwise the proxy for everybody,
++  // which makes the per-IP rate limiters lock out all users at once.
++  app.set('trust proxy', 1);
++  app.disable('x-powered-by');
++  app.use((_req, res, next) => {
++    res.setHeader('X-Content-Type-Options', 'nosniff');
++    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
++    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
++    next();
++  });
+   app.use(express.json({ limit: '25mb' }));
+ 
+   const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'auth' });
+@@ -405,7 +450,10 @@
+ 
+     const now = Date.now();
+     const userId = `usr_${crypto.randomBytes(6).toString('hex')}`;
+-    let assignedInstituteId: string | null = instituteId ? String(instituteId) : null;
++    // Never trust a client-supplied instituteId: anyone could otherwise enrol themselves into any
++    // institute (and see its classrooms/recordings). Teachers join through invite links instead.
++    void instituteId;
++    let assignedInstituteId: string | null = null;
+     let userStatus: 'active' | 'pending' = 'active';
+ 
+     if (cleanRole === 'institute') {
+@@ -1723,7 +1771,14 @@
+   app.get('/api/classrooms', optionalAuth, (req: AuthedRequest, res) => {
+     const u = req.authUser;
+     let rows: any[];
+-    if (!u || u.role === 'founder') {
++    if (!u) {
++      // Public visitors must not see room codes / owner ids of real classrooms.
++      return res.json({ classrooms: [] });
++    }
++    if (u.role === 'parent') {
++      return res.json({ classrooms: [] });
++    }
++    if (u.role === 'founder') {
+       rows = db.prepare('SELECT * FROM classrooms ORDER BY created_at DESC LIMIT 120').all();
+     } else if (u.role === 'institute' && u.instituteId) {
+       rows = db
+@@ -1751,8 +1806,11 @@
+ 
+   app.get('/api/classrooms/by-code/:code', requireAuth, (req: AuthedRequest, res) => {
+     const code = String(req.params.code || '').trim().toUpperCase();
++    if (req.authUser!.role === 'parent') {
++      return res.status(403).json({ error: 'Parent accounts cannot join live classrooms.' });
++    }
+     const row: any = db.prepare('SELECT * FROM classrooms WHERE room_code = ?').get(code);
+-    if (!row) return res.status(404).json({ error: `No classroom found for code ${code}.` });
++    if (!row) return res.status(404).json({ error: 'No classroom found for that code.' });
+ 
+     // Auto-enroll student when joining by code
+     if (req.authUser!.role === 'student') {
+@@ -1891,7 +1949,26 @@
+   });
+ 
+   // Board Snapshots (History) & Templates
+-  app.get('/api/classrooms/:id/snapshots', requireAuth, (req, res) => {
++  // Whiteboard pages for offline caching (used by Offline Classroom Mode)
++  app.get('/api/classrooms/:id/board', requireAuth, (req: AuthedRequest, res) => {
++    const cls = getClassroomRow(String(req.params.id));
++    if (!cls || !canAccessClassroom(req.authUser!, cls)) {
++      return res.status(404).json({ error: 'Classroom not found.' });
++    }
++    const state = loadRoomBoardState(cls.id);
++    return res.json({
++      pages: state.pages,
++      surface: state.surface,
++      customBgColor: state.customBgColor,
++      updatedAt: Date.now(),
++    });
++  });
++
++  app.get('/api/classrooms/:id/snapshots', requireAuth, (req: AuthedRequest, res) => {
++    const cls = getClassroomRow(String(req.params.id));
++    if (!cls || !canAccessClassroom(req.authUser!, cls)) {
++      return res.status(404).json({ error: 'Classroom not found.' });
++    }
+     const rows: any[] = db
+       .prepare(
+         'SELECT id, classroom_id, label, created_by, created_at FROM board_snapshots WHERE classroom_id = ? ORDER BY created_at DESC LIMIT 30'
+@@ -1908,8 +1985,12 @@
+     });
+   });
+ 
+-  app.post('/api/classrooms/:id/snapshots', requireAuth, (req: AuthedRequest, res) => {
++  app.post('/api/classrooms/:id/snapshots', requireRole('founder', 'institute', 'teacher'), (req: AuthedRequest, res) => {
+     const classId = String(req.params.id);
++    const clsRow = getClassroomRow(classId);
++    if (!clsRow || !canAccessClassroom(req.authUser!, clsRow)) {
++      return res.status(404).json({ error: 'Classroom not found.' });
++    }
+     const state = loadRoomBoardState(classId);
+     const label = String(req.body?.label || `Snapshot ${new Date().toLocaleTimeString()}`).slice(0, 120);
+     const id = `snp_${crypto.randomBytes(5).toString('hex')}`;
+@@ -1923,8 +2004,12 @@
+     });
+   });
+ 
+-  app.post('/api/classrooms/:id/snapshots/:snapId/restore', requireAuth, (req, res) => {
++  app.post('/api/classrooms/:id/snapshots/:snapId/restore', requireRole('founder', 'institute', 'teacher'), (req: AuthedRequest, res) => {
+     const classId = String(req.params.id);
++    const clsRow = getClassroomRow(classId);
++    if (!clsRow || !canAccessClassroom(req.authUser!, clsRow)) {
++      return res.status(404).json({ error: 'Classroom not found.' });
++    }
+     const snap: any = db
+       .prepare('SELECT * FROM board_snapshots WHERE id = ? AND classroom_id = ?')
+       .get(String(req.params.snapId), classId);
+@@ -2353,11 +2438,22 @@
+   // =========================================================================
+   // RECORDINGS LIBRARY
+   // =========================================================================
+-  app.get('/api/recordings', requireAuth, (req, res) => {
++  app.get('/api/recordings', requireAuth, (req: AuthedRequest, res) => {
++    const u = req.authUser!;
+     const classroomId = req.query.classroomId ? String(req.query.classroomId) : null;
+-    const rows: any[] = classroomId
++    const allRows: any[] = classroomId
+       ? db.prepare('SELECT * FROM recordings WHERE classroom_id = ? ORDER BY created_at DESC').all(classroomId)
+-      : db.prepare('SELECT * FROM recordings ORDER BY created_at DESC LIMIT 200').all();
++      : db.prepare('SELECT * FROM recordings ORDER BY created_at DESC LIMIT 500').all();
++    // Only recordings of classrooms this user may access (previously every user saw every recording).
++    const accessCache = new Map<string, boolean>();
++    const rows = allRows
++      .filter((r) => {
++        if (!accessCache.has(r.classroom_id)) {
++          accessCache.set(r.classroom_id, canAccessClassroom(u, getClassroomRow(r.classroom_id)));
++        }
++        return accessCache.get(r.classroom_id) || r.owner_uid === u.uid || u.role === 'founder';
++      })
++      .slice(0, 200);
+ 
+     return res.json({
+       recordings: rows.map((r) => ({
+@@ -2371,7 +2467,9 @@
+         fileSizeBytes: Number(r.file_size_bytes || 0),
+         driveFileId: r.drive_file_id || '',
+         webViewLink: r.web_view_link || '',
+-        playbackUrl: r.local_file_name ? `/api/recordings/${r.id}/stream` : '',
++        playbackUrl: r.local_file_name
++          ? `/api/recordings/${r.id}/stream?t=${encodeURIComponent(signMediaToken(`rec:${r.id}`))}`
++          : '',
+         storageType: r.storage_type || 'google_drive',
+         thumbnailDataUrl: r.thumbnail_data_url || '',
+         createdAt: Number(r.created_at),
+@@ -2397,6 +2495,10 @@
+     if (!classroomId || !title) {
+       return res.status(400).json({ error: 'Recording metadata is incomplete.' });
+     }
++    const recClass = getClassroomRow(String(classroomId));
++    if (!recClass || !canAccessClassroom(u, recClass)) {
++      return res.status(404).json({ error: 'Classroom not found.' });
++    }
+     const id = `rec_${crypto.randomBytes(6).toString('hex')}`;
+     let localFileName = '';
+     let computedSize = Number(fileSizeBytes || 0);
+@@ -2440,6 +2542,9 @@
+   });
+ 
+   app.get('/api/recordings/:id/stream', (req, res) => {
++    if (!verifyMediaToken(`rec:${String(req.params.id)}`, req.query.t)) {
++      return res.status(401).json({ error: 'Playback link expired. Reload the recordings list.' });
++    }
+     const row: any = db
+       .prepare('SELECT local_file_name FROM recordings WHERE id = ?')
+       .get(String(req.params.id));
+@@ -2451,8 +2556,19 @@
+     const range = req.headers.range;
+     if (range) {
+       const parts = range.replace(/bytes=/, '').split('-');
+-      const start = parseInt(parts[0], 10);
+-      const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
++      let start = parseInt(parts[0], 10);
++      let end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
++      if (Number.isNaN(start)) {
++        // suffix range "bytes=-N" = last N bytes
++        const n = Number.isNaN(end) ? 0 : end;
++        start = Math.max(0, stat.size - n);
++        end = stat.size - 1;
++      }
++      if (Number.isNaN(end) || end >= stat.size) end = stat.size - 1;
++      if (start < 0 || start > end) {
++        res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
++        return res.end();
++      }
+       res.writeHead(206, {
+         'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+         'Accept-Ranges': 'bytes',
+@@ -2525,7 +2641,7 @@
+   // WEBSOCKET SERVER (Real-time Whiteboard, Live Cursors, Chat & Presence)
+   // =========================================================================
+   const server = http.createServer(app);
+-  const wss = new WebSocketServer({ server, path: '/ws' });
++  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024 });
+ 
+   wss.on('connection', (ws: WebSocket) => {
+     let activeClient: ConnectedClient | null = null;
+@@ -2539,21 +2655,38 @@
+       }
+ 
+       if (msg.type === 'room:join') {
++        if (activeClient) return; // already joined on this socket
+         const classroomId = String(msg.classroomId || '').trim();
++        // SECURITY: identity and role come ONLY from a verified session token. Previously a client
++        // could send any uid (e.g. the teacher's, which the classroom list exposes) and be granted
++        // the teacher role, then erase boards and chat.
+         const tokenPayload = msg.token ? verifySessionToken(String(msg.token)) : null;
+-        const uid = tokenPayload?.uid || String(msg.uid || '').trim();
+-        const name = tokenPayload?.name || String(msg.name || 'Participant').trim().slice(0, 120);
+-        const email = tokenPayload?.email || String(msg.email || '').trim().slice(0, 254);
++        const accountOk = tokenPayload
++          ? Boolean(
++              db
++                .prepare("SELECT 1 FROM users WHERE id = ? AND status != 'suspended'")
++                .get(tokenPayload.role === 'parent' ? tokenPayload.studentUid : tokenPayload.uid)
++            )
++          : false;
++        if (!tokenPayload || !accountOk) {
++          ws.send(JSON.stringify({ type: 'error', message: 'Please sign in again to join this classroom.' }));
++          return;
++        }
++        const uid = tokenPayload.uid;
++        const name = tokenPayload.name;
++        const email = tokenPayload.email;
+ 
+         const classRow = getClassroomRow(classroomId);
+-        if (!classRow || !uid) {
++        if (!classRow) {
+           ws.send(JSON.stringify({ type: 'error', message: 'Classroom does not exist.' }));
+           return;
+         }
++        if (!canAccessClassroom(tokenPayload, classRow)) {
++          ws.send(JSON.stringify({ type: 'error', message: 'You do not have access to this classroom.' }));
++          return;
++        }
+ 
+-        const role: UserRole =
+-          tokenPayload?.role ||
+-          (classRow.owner_uid === uid ? 'teacher' : 'student');
++        const role: UserRole = tokenPayload.role;
+         const now = Date.now();
+         const todayStr = new Date(now).toISOString().slice(0, 10);
+ 
+@@ -2611,7 +2744,7 @@
+             boardState,
+             participants: getRoomParticipants(classroomId),
+             attendance: getRoomAttendance(classroomId),
+-            messages: getRoomMessages(classroomId),
++            messages: getRoomMessages(classroomId).filter((m) => canSeeMessage(m, uid, role)),
+           })
+         );
+ 
+@@ -2626,7 +2759,7 @@
+       if (!activeClient) return;
+       const { classroomId, uid, role, name } = activeClient;
+       const boardState = loadRoomBoardState(classroomId);
+-      const isInstructor = role === 'teacher' || role === 'founder' || role === 'institute';
++      const isInstructor = isInstructorRole(role);
+       const canDraw = isInstructor || boardState.allowStudentDrawing;
+ 
+       switch (msg.type) {
+@@ -2878,7 +3011,16 @@
+             messageObj.isQuestion ? 1 : 0,
+             messageObj.createdAt
+           );
+-          broadcastToRoom(classroomId, { type: 'chat:new', message: messageObj });
++          if (messageObj.recipientUid) {
++            // Private message: deliver only to sender, recipient and instructors.
++            roomClients.get(classroomId)?.forEach((c) => {
++              if (c.ws.readyState === WebSocket.OPEN && canSeeMessage(messageObj, c.uid, c.role)) {
++                c.ws.send(JSON.stringify({ type: 'chat:new', message: messageObj }));
++              }
++            });
++          } else {
++            broadcastToRoom(classroomId, { type: 'chat:new', message: messageObj });
++          }
+           break;
+         }
+ 
+@@ -2945,6 +3087,8 @@
+   } else {
+     const distPath = path.resolve(__dirname, 'dist');
+     app.use(express.static(distPath));
++    // Unknown API paths must return JSON 404, not the SPA page (which breaks client error handling).
++    app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
+     app.get('*', (_req, res) => {
+       res.sendFile(path.join(distPath, 'index.html'));
+     });
+diff -ruN -x data -x README.md -x .env.example -x .gitignore proj/src/App.tsx b/src/App.tsx
+--- proj/src/App.tsx	2026-12-02 15:36:14.000000000 +0530
++++ b/src/App.tsx	2026-12-02 21:10:40.049921830 +0530
+@@ -9,7 +9,7 @@
+ import { PublicSite } from './components/PublicSite';
+ import { StudentDashboard } from './components/StudentDashboard';
+ import { TeacherDashboard } from './components/TeacherDashboard';
+-import { setSessionToken } from './lib/api';
++import { apiFetch, getSessionToken, setSessionToken } from './lib/api';
+ import { logout as firebaseLogout } from './lib/firebase';
+ import type { AuthUser, Classroom, UserRole } from './types';
+ 
+@@ -34,6 +34,22 @@
+   const [user, setUser] = useState<AuthUser | null>(null);
+   const [route, setRoute] = useState<ActiveRoute>(getInitialRoute);
+ 
++  // Restore the signed-in user after a page refresh (token lives in sessionStorage).
++  useEffect(() => {
++    if (!getSessionToken()) return;
++    let cancelled = false;
++    apiFetch<{ user: AuthUser }>('/api/auth/me')
++      .then((res) => {
++        if (cancelled || !res.user) return;
++        setUser(res.user);
++        setRoute((prev) => (prev.kind === 'public' ? { kind: 'dashboard' } : prev));
++      })
++      .catch(() => setSessionToken(null));
++    return () => {
++      cancelled = true;
++    };
++  }, []);
++
+   // Sync Tailwind v4 class-based dark mode (White Light theme by default)
+   useEffect(() => {
+     document.documentElement.classList.toggle('dark', darkMode);
+diff -ruN -x data -x README.md -x .env.example -x .gitignore proj/src/components/ClassroomStudio.tsx b/src/components/ClassroomStudio.tsx
+--- proj/src/components/ClassroomStudio.tsx	2026-12-02 15:36:14.000000000 +0530
++++ b/src/components/ClassroomStudio.tsx	2026-12-02 21:10:28.137771646 +0530
+@@ -280,10 +280,17 @@
+   // WebSocket Real-Time Connection
+   useEffect(() => {
+     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
++    let ws: WebSocket;
++    let closedByUs = false;
++    let retryTimer: number | undefined;
++    let attempt = 0;
++
++    const connect = () => {
++    ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+     wsRef.current = ws;
+ 
+     ws.onopen = () => {
++      attempt = 0;
+       ws.send(
+         JSON.stringify({
+           type: 'room:join',
+@@ -440,11 +447,28 @@
+         case 'permission:denied':
+           showToast(msg.message || 'Action restricted by teacher.');
+           break;
++        case 'error':
++          // Join refused (not signed in / no access). Do not keep retrying.
++          closedByUs = true;
++          showToast(msg.message || 'Could not join this classroom.');
++          break;
+       }
+     };
+ 
++    // Auto-reconnect with backoff so a dropped Wi-Fi connection does not leave the room dead.
++    ws.onclose = () => {
++      if (closedByUs) return;
++      const delay = Math.min(10000, 1000 * 2 ** attempt++);
++      retryTimer = window.setTimeout(connect, delay);
++    };
++    };
++
++    connect();
++
+     return () => {
+-      ws.close();
++      closedByUs = true;
++      if (retryTimer) window.clearTimeout(retryTimer);
++      ws?.close();
+       wsRef.current = null;
+     };
+   }, [initialClassroom.id, user.id, user.name, user.email, showToast]);
+diff -ruN -x data -x README.md -x .env.example -x .gitignore proj/src/lib/api.ts b/src/lib/api.ts
+--- proj/src/lib/api.ts	2026-12-02 15:36:14.000000000 +0530
++++ b/src/lib/api.ts	2026-12-02 21:10:40.049597229 +0530
+@@ -1,8 +1,21 @@
+-// Strictly in-memory Bearer token store (never written to localStorage/sessionStorage)
++// Bearer token store. Kept in memory and mirrored to sessionStorage (cleared when the tab closes,
++// never localStorage) so a page refresh during a live class does not sign the user out.
++const TOKEN_KEY = 'deskboard.session';
+ let sessionToken: string | null = null;
++try {
++  sessionToken = sessionStorage.getItem(TOKEN_KEY);
++} catch {
++  sessionToken = null;
++}
+ 
+ export function setSessionToken(token: string | null) {
+   sessionToken = token;
++  try {
++    if (token) sessionStorage.setItem(TOKEN_KEY, token);
++    else sessionStorage.removeItem(TOKEN_KEY);
++  } catch {
++    // storage blocked (private mode): in-memory only
++  }
+ }
+ 
+ export function getSessionToken(): string | null {

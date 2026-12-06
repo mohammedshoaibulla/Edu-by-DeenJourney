@@ -1,0 +1,6 @@
+{
+  "name": "Deskboard",
+  "description": "Collaborative online classroom studio with Google Meet, smart whiteboard and customizable blackboard, automatic shape correction, live chat, attendance tracking, cloud recording storage, and AI math solving and mistake checking.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

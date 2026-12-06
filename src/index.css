@@ -1,0 +1,207 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background-color: #ffffff;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.dark {
+    color: #f8fafc;
+    background-color: #020617;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Adaptive Device View Modes (Phone / Tablet / Desktop + Accessibility) */
+html[data-text-scale="large"] {
+  font-size: 17px;
+}
+
+/* Phone mode: make responsive multi-column dashboard grids stack cleanly even when forced on desktop */
+html[data-device-mode="phone"] [data-adaptive-content] .grid:not(.keep-grid-cols) {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+html[data-device-mode="phone"] [data-adaptive-content] .sm\:grid-cols-2:not(.keep-grid-cols),
+html[data-device-mode="phone"] [data-adaptive-content] .md\:grid-cols-2:not(.keep-grid-cols),
+html[data-device-mode="phone"] [data-adaptive-content] .md\:grid-cols-3:not(.keep-grid-cols),
+html[data-device-mode="phone"] [data-adaptive-content] .lg\:grid-cols-2:not(.keep-grid-cols),
+html[data-device-mode="phone"] [data-adaptive-content] .lg\:grid-cols-3:not(.keep-grid-cols),
+html[data-device-mode="phone"] [data-adaptive-content] .lg\:grid-cols-4:not(.keep-grid-cols) {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+html[data-device-mode="phone"] [data-adaptive-content] .md\:col-span-2,
+html[data-device-mode="phone"] [data-adaptive-content] .sm\:col-span-2,
+html[data-device-mode="phone"] [data-adaptive-content] .lg\:col-span-2 {
+  grid-column: span 1 / span 1 !important;
+}
+
+/* Tablet mode: keep dense 4-column desktop rows balanced at 2 columns */
+html[data-device-mode="tablet"] [data-adaptive-content] .lg\:grid-cols-4:not(.keep-grid-cols) {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+html[data-device-mode="tablet"] [data-adaptive-content] .lg\:grid-cols-3:not(.keep-grid-cols) {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+/* Touch-friendly target sizing for Phone & Tablet comfort */
+html[data-touch-friendly="true"] [data-adaptive-content] button:not(.compact-btn),
+html[data-touch-friendly="true"] [data-adaptive-content] input:not([type="checkbox"]):not([type="radio"]),
+html[data-touch-friendly="true"] [data-adaptive-content] select {
+  min-height: 42px;
+}
+
+/* Official Google Sign-In Material Button */
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  -webkit-appearance: none;
+  background-color: #ffffff;
+  background-image: none;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: #1f2937;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  height: 42px;
+  letter-spacing: 0.01em;
+  outline: none;
+  overflow: hidden;
+  padding: 0 16px;
+  position: relative;
+  text-align: center;
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  vertical-align: middle;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dark .gsi-material-button {
+  background-color: #111827;
+  border-color: #374151;
+  color: #f9fafb;
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f9fafb;
+  border-color: #9ca3af;
+}
+
+.dark .gsi-material-button:hover:not(:disabled) {
+  background-color: #1f2937;
+  border-color: #4b5563;
+}
+
+.gsi-material-button:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.gsi-material-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.gsi-material-button .gsi-material-button-content-wrapper {
+  align-items: center;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  height: 100%;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+  gap: 10px;
+}
+
+.gsi-material-button .gsi-material-button-icon {
+  height: 18px;
+  width: 18px;
+  min-width: 18px;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body.printing-approval-letter,
+  body.printing-approval-letter *,
+  body.printing-offer-letter,
+  body.printing-offer-letter * {
+    visibility: hidden;
+  }
+
+  body.printing-approval-letter #teacher-approval-request-sheet,
+  body.printing-approval-letter #teacher-approval-request-sheet *,
+  body.printing-offer-letter #official-offer-letter-sheet,
+  body.printing-offer-letter #official-offer-letter-sheet * {
+    visibility: visible;
+  }
+
+  body.printing-approval-letter #teacher-approval-request-sheet,
+  body.printing-offer-letter #official-offer-letter-sheet {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #020617 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
