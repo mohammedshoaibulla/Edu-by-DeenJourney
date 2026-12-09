@@ -22,7 +22,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error) {
-    console.error('Deskboard UI Error:', error);
+    console.error('EDU by DeenJourney UI Error:', error);
   }
 
   render() {
@@ -37,7 +37,7 @@ export class ErrorBoundary extends React.Component<
               onClick={() => window.location.reload()}
               className="mt-5 rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white hover:bg-[#1E40AF] transition-colors"
             >
-              Reload Deskboard
+              Reload EDU by DeenJourney
             </button>
           </div>
         </div>

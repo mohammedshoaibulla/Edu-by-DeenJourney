@@ -16,8 +16,10 @@ import {
   FileSignature,
   Film,
   FlaskConical,
+  FolderOpen,
   Globe,
   HelpCircle,
+  IdCard,
   LogOut,
   Mail,
   Megaphone,
@@ -27,7 +29,6 @@ import {
   Play,
   Plus,
   Presentation,
-  Receipt,
   ScanLine,
   Sparkles,
   Sun,
@@ -52,17 +53,19 @@ import { LiveLearningArena } from './edu/LiveLearningArena';
 import { ParentConnectMessages } from './edu/ParentConnectMessages';
 import { OfflineClassroomManager } from './edu/OfflineClassroomManager';
 import { PrivacyAuditPanel } from './edu/PrivacyAuditPanel';
+import { PrivacyPolicyContent } from './edu/PrivacyPolicyView';
+import { ClassroomResourcesPanel } from './edu/ClassroomResourcesPanel';
 import { PptExplainerStudio } from './edu/PptExplainerStudio';
 import { VirtualScienceLab } from './edu/VirtualScienceLab';
 import { SmartTimetablePanel } from './edu/SmartTimetablePanel';
 import { AnswerSheetGraderPanel } from './edu/AnswerSheetGraderPanel';
 import { ReportCardsCertificatesPanel } from './edu/ReportCardsCertificatesPanel';
 import { ParentAlertsPanel } from './edu/ParentAlertsPanel';
-import { FeeManagementPanel } from './edu/FeeManagementPanel';
 import { TeacherAnalyticsPanel } from './edu/TeacherAnalyticsPanel';
 import { LoginApprovalsPanel } from './edu/LoginApprovalsPanel';
 import { AccountApprovalLetterStudio } from './edu/AccountApprovalLetterStudio';
 import { TeacherHiringPanel } from './edu/TeacherHiringPanel';
+import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
 import { StatusBadge } from './edu/StatusBadge';
 import {
   DashboardSearchBar,
@@ -94,8 +97,10 @@ interface TeacherDashboardProps {
 
 type TeacherTab =
   | 'classrooms'
+  | 'resources'
   | 'approvals'
   | 'approval_letter'
+  | 'id_card'
   | 'offers'
   | 'analytics'
   | 'timetable'
@@ -113,7 +118,6 @@ type TeacherTab =
   | 'ai_tools'
   | 'parent_connect'
   | 'parent_alerts'
-  | 'fees'
   | 'announce'
   | 'offline_privacy';
 
@@ -337,6 +341,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   const navItems: AdaptiveNavItem<TeacherTab>[] = [
     { id: 'classrooms', label: 'Classrooms & Schedule', shortLabel: 'Classes', icon: Video },
+    { id: 'resources', label: 'Learning Resources', shortLabel: 'Resources', icon: FolderOpen },
     {
       id: 'approvals',
       label: 'Login Approvals (Stage 1)',
@@ -345,6 +350,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       badgeCount: pendingApprovals.length,
     },
     { id: 'approval_letter', label: 'Account Approval Request', shortLabel: 'Letter', icon: FileSignature },
+    { id: 'id_card', label: 'My Teacher ID Card', shortLabel: 'ID Card', icon: IdCard },
     {
       id: 'offers',
       label: 'Job Offers & Salary',
@@ -368,7 +374,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     { id: 'ai_tools', label: 'AI Lesson & Quiz Studio', shortLabel: 'AI Studio', icon: Sparkles },
     { id: 'parent_alerts', label: 'Parent Alerts & Digest', shortLabel: 'Alerts', icon: MessageCircle },
     { id: 'parent_connect', label: 'Parent Connect', shortLabel: 'Connect', icon: Mail },
-    { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', icon: Receipt },
     { id: 'announce', label: 'Announcements', shortLabel: 'Announce', icon: Megaphone },
     { id: 'offline_privacy', label: 'Offline Mode & Privacy', shortLabel: 'Offline', icon: CloudOff },
   ];
@@ -689,7 +694,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               <h2 className="text-lg font-semibold">Recorded Whiteboard Sessions</h2>
               {recordings.length === 0 ? (
                 <p className="text-sm text-slate-500">
-                  Start recording inside any Whiteboard Studio to archive sessions to Google Drive or Deskboard Cloud.
+                  Start recording inside any Whiteboard Studio to archive sessions to Google Drive or EDU by DeenJourney Cloud.
                 </p>
               ) : (
                 <div className="grid gap-4 md:grid-cols-3">
@@ -883,8 +888,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
           {tab === 'parent_alerts' && <ParentAlertsPanel role="teacher" />}
 
-          {tab === 'fees' && <FeeManagementPanel role="teacher" />}
-
           {tab === 'ai_brain' && (
             <ClassroomBrainPanel
               user={user}
@@ -904,8 +907,19 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
           {tab === 'parent_connect' && <ParentConnectMessages user={user} />}
 
+          {tab === 'resources' && (
+            <ClassroomResourcesPanel
+              variant="library"
+              classrooms={classrooms}
+              canManage={true}
+            />
+          )}
+
+          {tab === 'id_card' && <AdminBillingCredentialsStudio mode="teacher" />}
+
           {tab === 'offline_privacy' && (
             <div className="space-y-8">
+              <PrivacyPolicyContent />
               <OfflineClassroomManager user={user} classrooms={classrooms} />
               <PrivacyAuditPanel user={user} />
             </div>

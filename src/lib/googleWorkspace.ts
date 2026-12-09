@@ -83,7 +83,7 @@ export async function uploadRecordingToDrive(
   const metadata = {
     name: fileName.endsWith('.webm') ? fileName : `${fileName}.webm`,
     mimeType: videoBlob.type || 'video/webm',
-    description: 'Recorded online classroom session from Deskboard.',
+    description: 'Recorded online classroom session from EDU by DeenJourney.',
   };
 
   const form = new FormData();

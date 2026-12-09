@@ -16,6 +16,7 @@ import {
   generateUniqueTrackingId,
   recordTimelineEvent,
   logApprovalTransition,
+  writeAuditLog,
 } from './server/database';
 import {
   hashPassword,
@@ -38,8 +39,28 @@ import { aiRouter } from './server/aiRoutes';
 import { eduRouter } from './server/eduBrainRoutes';
 import { pptRouter } from './server/pptRoutes';
 import { suiteRouter } from './server/suiteRoutes';
+import { governanceRouter } from './server/governanceRoutes';
 import { hiringRouter } from './server/hiringRoutes';
+import { billingCredentialsRouter } from './server/billingCredentialsRoutes';
+import { ensureDemoTestingDataset } from './server/seedDemo';
+import {
+  enforceRoleDataFilter,
+  filterNotificationsByRole,
+} from './server/roleDataFilter';
 import type { UserRole } from './src/types';
+
+ensureDemoTestingDataset();
+
+// Role Integrity: Attendance roll strictly tracks students only — purge any legacy Founder/staff rows
+try {
+  db.prepare(
+    `DELETE FROM attendance_records
+     WHERE role != 'student'
+        OR participant_uid IN (SELECT id FROM users WHERE role != 'student')`
+  ).run();
+} catch {
+  // ignore if table is not yet initialized
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -121,7 +142,7 @@ function canAccessClassroom(
 ): boolean {
   if (!cls) return false;
   if (u.role === 'founder') return true;
-  if (u.role === 'parent') return false; // parents are read-only report users, never live-room participants
+  if (u.role === 'parent' || u.role === 'fee_admin') return false; // parents & fee-only admins never enter live classrooms
   if (cls.owner_uid === u.uid) return true;
   const sameInstitute = Boolean(u.instituteId && cls.institute_id && cls.institute_id === u.instituteId);
   if (u.role === 'institute' || u.role === 'teacher') return sameInstitute;
@@ -255,7 +276,9 @@ function getRoomAttendance(classroomId: string) {
       `SELECT a.*, c.title as class_title
        FROM attendance_records a
        LEFT JOIN classrooms c ON c.id = a.classroom_id
+       LEFT JOIN users u ON u.id = a.participant_uid
        WHERE a.classroom_id = ?
+         AND COALESCE(u.role, a.role) = 'student'
        ORDER BY a.joined_at DESC`
     )
     .all(classroomId);
@@ -340,19 +363,28 @@ const ALLOWED_UPLOAD_EXTS = new Set([
   '.txt',
   '.doc',
   '.docx',
+  '.ppt',
+  '.pptx',
+  '.xls',
+  '.xlsx',
   '.csv',
 ]);
 
-function saveSafeUpload(fileName: string, dataBase64: string): { url: string; safeName: string } {
+function saveSafeUpload(
+  fileName: string,
+  dataBase64: string
+): { url: string; safeName: string; sizeBytes: number } {
   const rawExt = path.extname(String(fileName || '')).toLowerCase();
   const ext = ALLOWED_UPLOAD_EXTS.has(rawExt) ? rawExt : '.bin';
   if (ext === '.bin') {
-    throw new Error('Unsupported file type. Allowed: PNG, JPG, WEBP, PDF, DOC, DOCX, TXT, CSV.');
+    throw new Error(
+      'Unsupported file type. Allowed: PDF, PPT, PPTX, DOC, DOCX, XLS, XLSX, PNG, JPG, WEBP, TXT, CSV.'
+    );
   }
   const cleaned = String(dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
   const buf = Buffer.from(cleaned, 'base64');
-  if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) {
-    throw new Error('File must be between 1 byte and 10 MB.');
+  if (buf.byteLength === 0 || buf.byteLength > 15 * 1024 * 1024) {
+    throw new Error('File must be between 1 byte and 15 MB.');
   }
   const storedName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`;
   const fullPath = resolveSafeFilePath(UPLOADS_DIR, storedName);
@@ -361,6 +393,7 @@ function saveSafeUpload(fileName: string, dataBase64: string): { url: string; sa
   return {
     url: `/api/uploads/${storedName}`,
     safeName: path.basename(fileName).slice(0, 120),
+    sizeBytes: buf.byteLength,
   };
 }
 
@@ -541,21 +574,31 @@ async function startServer() {
   const publicSubmitLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: 'pub_sub' });
 
   // Mount Gemini AI Routes, Advanced AI Education System Routes & Explain PPT Routes
+  // Every authenticated dashboard router runs through enforceRoleDataFilter to prevent
+  // unauthorized roles (e.g. teachers/students) from ever receiving restricted financial data.
   app.use('/api/ai', aiRouter);
-  app.use('/api/edu', eduRouter);
+  app.use('/api/edu', enforceRoleDataFilter(), eduRouter);
   app.use('/api/ppt', pptRouter);
-  app.use('/api/suite', suiteRouter);
-  app.use('/api/hiring', hiringRouter);
+  app.use('/api/suite', enforceRoleDataFilter(), suiteRouter);
+  app.use('/api/governance', enforceRoleDataFilter(), governanceRouter);
+  app.use('/api/hiring', enforceRoleDataFilter({ allowOwnHiringOffer: true }), hiringRouter);
+  app.use('/api/billing-credentials', enforceRoleDataFilter(), billingCredentialsRouter);
 
   // =========================================================================
   // SECURE FILE SERVING (Path-confined inside UPLOADS_DIR)
   // =========================================================================
   app.get('/api/uploads/:fileName', (req, res) => {
-    const fullPath = resolveSafeFilePath(UPLOADS_DIR, String(req.params.fileName || ''));
+    const rawName = String(req.params.fileName || '');
+    const fullPath = resolveSafeFilePath(UPLOADS_DIR, rawName);
     if (!fullPath || !fs.existsSync(fullPath)) {
       return res.status(404).json({ error: 'File not found.' });
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    const ext = path.extname(rawName).toLowerCase();
+    const inlineSafe = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.txt']);
+    if (!inlineSafe.has(ext) || req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(rawName).replace(/"/g, '')}"`);
+    }
     return res.sendFile(fullPath);
   });
 
@@ -747,11 +790,17 @@ async function startServer() {
       approvalLetterFileName = '',
       approvalLetterDataBase64 = '',
       teacherApprovalLetter = '',
+      acceptedPrivacyPolicy = false,
     } = req.body || {};
 
     const cleanRole = String(role || '');
     if (!['institute', 'teacher', 'student'].includes(cleanRole)) {
       return res.status(400).json({ error: 'Invalid registration role.' });
+    }
+    if (!acceptedPrivacyPolicy) {
+      return res.status(400).json({
+        error: 'You must read and accept the EDU by DeenJourney Privacy Policy & Conduct Rules before registering.',
+      });
     }
     const cleanName = String(name || '').trim().slice(0, 120);
     const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 254);
@@ -779,7 +828,8 @@ async function startServer() {
     }
 
     const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
-    if (existing) {
+    const existingFeeAdmin = db.prepare('SELECT id FROM institute_fee_admins WHERE email = ?').get(cleanEmail);
+    if (existing || existingFeeAdmin) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
 
@@ -870,8 +920,8 @@ async function startServer() {
       const parentAccessKey = cleanRole === 'student' ? generateUniqueParentKey() : null;
 
       db.prepare(
-        `INSERT INTO users (id, name, email, password_hash, role, institute_id, status, parent_access_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO users (id, name, email, password_hash, role, institute_id, status, parent_access_key, privacy_accepted_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         userId,
         cleanName,
@@ -881,6 +931,7 @@ async function startServer() {
         assignedInstituteId,
         userStatus,
         parentAccessKey,
+        now,
         now
       );
 
@@ -1071,6 +1122,64 @@ async function startServer() {
       }
     }
 
+    // Institute Fee-Collector Sub-Admin Login (fee_admin — strictly limited to fee collection)
+    const feeAdminRow: any =
+      cleanPortal === 'fee_admin' || cleanPortal === 'institute'
+        ? db.prepare('SELECT * FROM institute_fee_admins WHERE email = ?').get(cleanEmail)
+        : null;
+
+    if (cleanPortal === 'fee_admin' || (cleanPortal === 'institute' && feeAdminRow)) {
+      if (!feeAdminRow || !verifyPassword(cleanPass, feeAdminRow.password_hash)) {
+        return res.status(401).json({ error: 'Invalid Fee Admin email or password.' });
+      }
+      if (feeAdminRow.status !== 'active') {
+        return res.status(403).json({
+          error: 'This Institute Fee Admin account has been suspended by your Institution or Founder.',
+        });
+      }
+      const instCheck: any = db
+        .prepare(
+          `SELECT i.id, i.name, i.status, COALESCE(i.is_suspended, 0) AS is_suspended,
+                  COALESCE(i.suspension_reason, '') AS suspension_reason, u.status AS admin_status
+           FROM institutes i
+           LEFT JOIN users u ON u.id = i.admin_user_id
+           WHERE i.id = ?`
+        )
+        .get(feeAdminRow.institute_id);
+      if (!instCheck || instCheck.status !== 'approved') {
+        return res.status(403).json({
+          error: 'Your parent institution is pending Admin/Founder approval. Fee Admin login is disabled until approved.',
+        });
+      }
+      if (Number(instCheck.is_suspended) === 1 || instCheck.admin_status === 'suspended') {
+        return res.status(403).json({
+          error: `Institution "${instCheck.name}" has been suspended${instCheck.suspension_reason ? `: ${instCheck.suspension_reason}` : '.'}`,
+        });
+      }
+
+      const token = signSessionToken({
+        uid: feeAdminRow.id,
+        role: 'fee_admin',
+        name: feeAdminRow.name,
+        email: feeAdminRow.email,
+        instituteId: feeAdminRow.institute_id,
+      });
+
+      return res.json({
+        token,
+        user: {
+          id: feeAdminRow.id,
+          name: feeAdminRow.name,
+          email: feeAdminRow.email,
+          role: 'fee_admin',
+          instituteId: feeAdminRow.institute_id,
+          instituteName: instCheck.name,
+          status: feeAdminRow.status,
+          createdAt: Number(feeAdminRow.created_at),
+        },
+      });
+    }
+
     const user: any = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
     if (cleanPortal === 'founder' && !user) {
       return res.status(401).json({
@@ -1092,7 +1201,7 @@ async function startServer() {
       .prepare('SELECT * FROM login_approval_requests WHERE user_id = ?')
       .get(user.id);
 
-    if (user.status === 'pending') {
+    if (user.status === 'pending' || (user.role !== 'founder' && approvalRow && approvalRow.current_stage !== 'approved' && approvalRow.current_stage !== 'rejected')) {
       return res.status(403).json({
         error: getPendingStageMessage(user.role, approvalRow),
         pendingApproval: true,
@@ -1107,19 +1216,37 @@ async function startServer() {
           approval: serializeApprovalRequest(approvalRow, false, true),
         });
       }
-      return res.status(403).json({ error: 'This account has been suspended by the administrator.' });
+      const customReason = String(user.suspension_reason || '').trim();
+      return res.status(403).json({
+        error: customReason
+          ? `Account Suspended: ${customReason}`
+          : 'This account has been suspended by the administrator.',
+      });
     }
-    // Enforce SQL consistency: Institute & linked Teacher accounts require their Institution to be Founder-approved
-    if (user.role === 'institute' || (user.role === 'teacher' && user.institute_id)) {
+    if (user.status !== 'active') {
+      return res.status(403).json({ error: 'Account requires Admin approval before sign-in.' });
+    }
+    // Enforce SQL consistency: Institute, linked Teacher, and linked Student accounts require their Institution to be approved & not suspended
+    if (
+      user.role === 'institute' ||
+      ((user.role === 'teacher' || user.role === 'student') && user.institute_id)
+    ) {
       const instCheck: any = db
-        .prepare('SELECT status, name FROM institutes WHERE id = ?')
+        .prepare(
+          "SELECT status, name, COALESCE(is_suspended, 0) AS is_suspended, COALESCE(suspension_reason, '') AS suspension_reason FROM institutes WHERE id = ?"
+        )
         .get(user.institute_id);
+      if (instCheck && Number(instCheck.is_suspended) === 1) {
+        return res.status(403).json({
+          error: `Institution "${instCheck.name}" has been suspended by Platform Administration${instCheck.suspension_reason ? `: ${instCheck.suspension_reason}` : '.'}`,
+        });
+      }
       if (instCheck && instCheck.status !== 'approved') {
         return res.status(403).json({
           error:
             user.role === 'institute'
               ? `Institution "${instCheck.name}" is currently ${instCheck.status} and requires Founder approval before login.`
-              : `Your linked institution "${instCheck.name}" is currently ${instCheck.status} and must be approved by the Founder before your Teacher account can be used.`,
+              : `Your linked institution "${instCheck.name}" is currently ${instCheck.status} and must be approved by the Founder before your account can be used.`,
           pendingApproval: true,
           approval: serializeApprovalRequest(approvalRow, false, true),
         });
@@ -1405,7 +1532,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/approvals', requireRole('teacher', 'institute', 'founder'), (req: AuthedRequest, res) => {
+  app.get('/api/approvals', requireRole('teacher', 'institute', 'founder'), enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const u = req.authUser!;
     let rows: any[] = [];
 
@@ -1889,7 +2016,7 @@ async function startServer() {
         createNotification(
           row.user_id,
           'Login Account Approved',
-          'Your Institution ID Card and verification documents have been approved by the Founder. You can now sign in to Deskboard.',
+          'Your Institution ID Card and verification documents have been approved by the Founder. You can now sign in to EDU by DeenJourney.',
           'registration'
         );
       });
@@ -2017,14 +2144,14 @@ async function startServer() {
   });
 
   // Scoped Read-Only Parent Student Report (strictly derived from verified session studentUid)
-  app.get('/api/parent/report', requireRole('parent'), (req: AuthedRequest, res) => {
+  app.get('/api/parent/report', requireRole('parent'), enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const studentUid = req.authUser?.studentUid;
     if (!studentUid) {
       return res.status(403).json({ error: 'Parent session is not linked to a student.' });
     }
 
     const student: any = db
-      .prepare("SELECT id, name, email, institute_id, status, created_at FROM users WHERE id = ? AND role = 'student'")
+      .prepare("SELECT id, name, email, institute_id, status, COALESCE(suspension_reason, '') AS suspension_reason, created_at FROM users WHERE id = ? AND role = 'student'")
       .get(studentUid);
     if (!student) {
       return res.status(404).json({ error: 'Linked student account not found.' });
@@ -2167,10 +2294,48 @@ async function startServer() {
         notes: a.notes || '',
       })),
       homework: homeworkReport,
+      parentReviewStatus: (() => {
+        const latestReview: any = db
+          .prepare('SELECT reviewed_at FROM parent_report_reviews WHERE student_uid = ? ORDER BY reviewed_at DESC LIMIT 1')
+          .get(student.id);
+        const warnings: any[] = db
+          .prepare("SELECT * FROM parent_report_warnings WHERE student_uid = ? AND status IN ('warned', 'student_suspended') ORDER BY created_at DESC LIMIT 5")
+          .all(student.id) as any[];
+        return {
+          lastReviewedAt: latestReview ? Number(latestReview.reviewed_at) : null,
+          studentSuspensionReason: student.suspension_reason || '',
+          activeWarnings: warnings.map((w) => ({
+            id: w.id,
+            daysUnchecked: Number(w.days_unchecked || 0),
+            warningMessage: w.warning_message,
+            status: w.status,
+            createdAt: Number(w.created_at),
+          })),
+        };
+      })(),
     });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/auth/me', requireAuth, enforceRoleDataFilter({ allowOwnParentKey: true }), (req: AuthedRequest, res) => {
+    if (req.authUser!.role === 'fee_admin') {
+      const feeRow: any = db
+        .prepare('SELECT * FROM institute_fee_admins WHERE id = ?')
+        .get(req.authUser!.uid);
+      if (!feeRow) return res.status(404).json({ error: 'Fee Admin account not found.' });
+      const inst: any = db.prepare('SELECT name FROM institutes WHERE id = ?').get(feeRow.institute_id);
+      return res.json({
+        user: {
+          id: feeRow.id,
+          name: feeRow.name,
+          email: feeRow.email,
+          role: 'fee_admin',
+          instituteId: feeRow.institute_id,
+          instituteName: inst?.name || '',
+          status: feeRow.status,
+          createdAt: Number(feeRow.created_at),
+        },
+      });
+    }
     if (req.authUser!.role === 'parent') {
       const st: any = db.prepare('SELECT id, name, email, institute_id, created_at FROM users WHERE id = ?').get(req.authUser!.studentUid);
       if (!st) return res.status(404).json({ error: 'Student not found.' });
@@ -2209,7 +2374,7 @@ async function startServer() {
         role: user.role,
         instituteId: user.institute_id || null,
         instituteName,
-        parentAccessKey: user.parent_access_key || undefined,
+        parentAccessKey: user.role === 'student' ? user.parent_access_key || undefined : undefined,
         status: user.status,
         createdAt: Number(user.created_at),
       },
@@ -2287,6 +2452,7 @@ async function startServer() {
   });
 
   app.get('/api/public/stats', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     let liveUsersOnline = 0;
     roomClients.forEach((set) => {
       liveUsersOnline += set.size;
@@ -2560,7 +2726,7 @@ async function startServer() {
   // =========================================================================
   // FOUNDER ADMIN DASHBOARD & CUSTOM FORM BUILDER ROUTES
   // =========================================================================
-  app.get('/api/founder/analytics', requireRole('founder'), (_req, res) => {
+  app.get('/api/founder/analytics', requireRole('founder'), enforceRoleDataFilter(), (_req, res) => {
     const counts = {
       institutes: (db.prepare('SELECT COUNT(*) as c FROM institutes').get() as any)?.c || 0,
       pendingInstitutes:
@@ -2672,7 +2838,7 @@ async function startServer() {
     return res.json({ ok: true, pricing: sanitizedConfig });
   });
 
-  app.get('/api/founder/institutes', requireRole('founder'), (_req, res) => {
+  app.get('/api/founder/institutes', requireRole('founder'), enforceRoleDataFilter(), (_req, res) => {
     const rows: any[] = db.prepare('SELECT * FROM institutes ORDER BY created_at DESC').all();
     const institutes = rows.map((r) => ({
       id: r.id,
@@ -2684,7 +2850,9 @@ async function startServer() {
       address: r.address || '',
       plan: r.plan,
       aiDailyLimit: Number(r.ai_daily_limit),
-      status: r.status,
+      status: Number(r.is_suspended) === 1 ? 'suspended' : r.status,
+      isSuspended: Number(r.is_suspended) === 1,
+      suspensionReason: r.suspension_reason || '',
       teacherCount:
         (db.prepare("SELECT COUNT(*) as c FROM users WHERE institute_id = ? AND role = 'teacher'").get(r.id) as any)?.c || 0,
       studentCount:
@@ -2702,28 +2870,47 @@ async function startServer() {
     const inst: any = db.prepare('SELECT * FROM institutes WHERE id = ?').get(id);
     if (!inst) return res.status(404).json({ error: 'Institute not found.' });
 
-    const { status, plan, aiDailyLimit } = req.body || {};
+    const { status, plan, aiDailyLimit, suspensionReason = '' } = req.body || {};
+    const suspending = status === 'suspended';
     const nextStatus = ['pending', 'approved', 'rejected'].includes(status) ? status : inst.status;
     const nextPlan = ['free', 'academy', 'enterprise'].includes(plan) ? plan : inst.plan;
     const nextLimit =
       aiDailyLimit !== undefined ? Math.max(10, Math.min(50000, Number(aiDailyLimit) || 100)) : inst.ai_daily_limit;
 
     const tx = db.transaction(() => {
-      db.prepare('UPDATE institutes SET status = ?, plan = ?, ai_daily_limit = ? WHERE id = ?').run(
-        nextStatus,
-        nextPlan,
-        nextLimit,
-        id
-      );
+      if (suspending) {
+        const cleanReason =
+          String(suspensionReason || '').trim().slice(0, 400) ||
+          'Institution suspended by Founder for conduct/policy violation.';
+        db.prepare(
+          'UPDATE institutes SET is_suspended = 1, suspension_reason = ?, plan = ?, ai_daily_limit = ? WHERE id = ?'
+        ).run(cleanReason, nextPlan, nextLimit, id);
+        db.prepare("UPDATE users SET status = 'suspended', suspension_reason = ? WHERE id = ?").run(
+          cleanReason,
+          inst.admin_user_id
+        );
+        createNotification(
+          inst.admin_user_id,
+          'Institution Account Suspended',
+          `Your institution "${inst.name}" has been suspended: ${cleanReason}`,
+          'registration'
+        );
+        writeAuditLog(u.uid, 'founder', id, 'institute_suspended', 'institute', id, cleanReason);
+        return;
+      }
 
-      if (status && status !== inst.status) {
+      db.prepare(
+        "UPDATE institutes SET status = ?, is_suspended = 0, suspension_reason = '', plan = ?, ai_daily_limit = ? WHERE id = ?"
+      ).run(nextStatus, nextPlan, nextLimit, id);
+
+      if (status && (status !== inst.status || Number(inst.is_suspended) === 1)) {
         const now = Date.now();
         const reqRow: any = db
           .prepare('SELECT id, current_stage FROM login_approval_requests WHERE user_id = ?')
           .get(inst.admin_user_id);
 
         if (nextStatus === 'approved') {
-          db.prepare("UPDATE users SET status = 'active' WHERE id = ?").run(inst.admin_user_id);
+          db.prepare("UPDATE users SET status = 'active', suspension_reason = '' WHERE id = ?").run(inst.admin_user_id);
           db.prepare(
             `UPDATE login_approval_requests
              SET founder_status = 'approved', founder_approved_by = ?, founder_approved_name = ?,
@@ -2811,7 +2998,7 @@ async function startServer() {
     return res.json({ ok: true });
   });
 
-  app.get('/api/founder/users', requireRole('founder'), (_req, res) => {
+  app.get('/api/founder/users', requireRole('founder'), enforceRoleDataFilter(), (_req, res) => {
     const rows: any[] = db
       .prepare(
         `SELECT u.id, u.name, u.email, u.role, u.institute_id, u.status, u.parent_access_key, u.created_at, i.name as institute_name
@@ -2840,15 +3027,24 @@ async function startServer() {
     if (!u) return res.status(404).json({ error: 'User not found.' });
     if (u.role === 'founder') return res.status(400).json({ error: 'Cannot modify founder status here.' });
 
-    const { status, role } = req.body || {};
+    const { status, role, suspensionReason = '' } = req.body || {};
     const nextStatus = ['active', 'pending', 'suspended'].includes(status) ? status : u.status;
     const nextRole = ['institute', 'teacher', 'student'].includes(role) ? role : u.role;
-    db.prepare('UPDATE users SET status = ?, role = ? WHERE id = ?').run(nextStatus, nextRole, id);
+    const nextReason =
+      nextStatus === 'suspended'
+        ? String(suspensionReason || '').trim().slice(0, 400) || u.suspension_reason || 'Suspended by Platform Administration.'
+        : '';
+    db.prepare('UPDATE users SET status = ?, role = ?, suspension_reason = ? WHERE id = ?').run(
+      nextStatus,
+      nextRole,
+      nextReason,
+      id
+    );
     return res.json({ ok: true });
   });
 
   // Custom Form Builder CRUD
-  app.get('/api/founder/forms', requireRole('founder'), (_req, res) => {
+  app.get('/api/founder/forms', requireRole('founder'), enforceRoleDataFilter(), (_req, res) => {
     const rows: any[] = db.prepare('SELECT * FROM custom_forms ORDER BY updated_at DESC').all();
     const forms = rows.map((f) => ({
       id: f.id,
@@ -2954,7 +3150,7 @@ async function startServer() {
     return res.json({ ok: true });
   });
 
-  app.get('/api/founder/submissions', requireRole('founder'), (req, res) => {
+  app.get('/api/founder/submissions', requireRole('founder'), enforceRoleDataFilter(), (req, res) => {
     const formId = req.query.formId ? String(req.query.formId) : null;
     const rows: any[] = formId
       ? db
@@ -3067,7 +3263,7 @@ async function startServer() {
         createNotification(
           newUid,
           'Registration Approved',
-          `Your ${sub.form_title} submission was approved. Welcome to Deskboard!`,
+          `Your ${sub.form_title} submission was approved. Welcome to EDU by DeenJourney!`,
           'registration'
         );
       } else {
@@ -3095,7 +3291,7 @@ async function startServer() {
   // =========================================================================
   // INSTITUTE MANAGEMENT ROUTES
   // =========================================================================
-  app.get('/api/institute/overview', requireRole('institute', 'founder'), (req: AuthedRequest, res) => {
+  app.get('/api/institute/overview', requireRole('institute', 'founder'), enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const instId =
       req.authUser!.role === 'founder' && req.query.instituteId
         ? String(req.query.instituteId)
@@ -3191,7 +3387,7 @@ async function startServer() {
 
     createNotification(
       id,
-      'Welcome to Deskboard',
+      'Welcome to EDU by DeenJourney',
       `Your institute registered your ${role} account. You can now join classrooms.`,
       'registration'
     );
@@ -3212,14 +3408,14 @@ async function startServer() {
   // =========================================================================
   // CLASSROOMS, BOARD HISTORY & TEMPLATES
   // =========================================================================
-  app.get('/api/classrooms', optionalAuth, (req: AuthedRequest, res) => {
+  app.get('/api/classrooms', optionalAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const u = req.authUser;
     let rows: any[];
     if (!u) {
       // Public visitors must not see room codes / owner ids of real classrooms.
       return res.json({ classrooms: [] });
     }
-    if (u.role === 'parent') {
+    if (u.role === 'parent' || u.role === 'fee_admin') {
       return res.json({ classrooms: [] });
     }
     if (u.role === 'founder') {
@@ -3248,10 +3444,10 @@ async function startServer() {
     return res.json({ classrooms: rows.map(serializeClassroom) });
   });
 
-  app.get('/api/classrooms/by-code/:code', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/classrooms/by-code/:code', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
-    if (req.authUser!.role === 'parent') {
-      return res.status(403).json({ error: 'Parent accounts cannot join live classrooms.' });
+    if (req.authUser!.role === 'parent' || req.authUser!.role === 'fee_admin') {
+      return res.status(403).json({ error: 'Parent and Fee Admin accounts cannot join live classrooms.' });
     }
     const row: any = db.prepare('SELECT * FROM classrooms WHERE room_code = ?').get(code);
     if (!row) return res.status(404).json({ error: 'No classroom found for that code.' });
@@ -3479,6 +3675,329 @@ async function startServer() {
     return res.json({ ok: true, boardState: state });
   });
 
+  // =========================================================================
+  // CLASSROOM LEARNING RESOURCES (Upload, Share Links & Study Notes)
+  // =========================================================================
+  const VALID_RESOURCE_CATEGORIES = new Set([
+    'notes',
+    'slides',
+    'worksheet',
+    'video',
+    'link',
+    'reference',
+  ]);
+  const VALID_RESOURCE_TYPES = new Set(['file', 'link', 'note']);
+
+  const mapResourceRow = (r: any) => ({
+    id: r.id,
+    classroomId: r.classroom_id,
+    classroomTitle: r.classroom_title || undefined,
+    classroomSubject: r.classroom_subject || undefined,
+    roomCode: r.room_code || undefined,
+    instituteId: r.institute_id || null,
+    uploadedByUid: r.uploaded_by_uid,
+    uploadedByName: r.uploaded_by_name,
+    title: r.title,
+    description: r.description || '',
+    category: r.category,
+    resourceType: r.resource_type,
+    fileUrl: r.file_url || '',
+    fileName: r.file_name || '',
+    fileMime: r.file_mime || '',
+    fileSizeBytes: Number(r.file_size_bytes || 0),
+    externalUrl: r.external_url || '',
+    noteContent: r.note_content || '',
+    pinned: Boolean(r.pinned),
+    createdAt: Number(r.created_at),
+  });
+
+  app.get('/api/resources', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    if (u.role === 'fee_admin') {
+      return res.status(403).json({ error: 'Fee Admin access is restricted to fee collection only.' });
+    }
+    const filterClassroomId = String(req.query.classroomId || '').trim();
+    const rows: any[] = filterClassroomId
+      ? db
+          .prepare(
+            `SELECT r.*, c.title AS classroom_title, c.subject AS classroom_subject, c.room_code
+             FROM classroom_resources r
+             JOIN classrooms c ON c.id = r.classroom_id
+             WHERE r.classroom_id = ?
+             ORDER BY r.pinned DESC, r.created_at DESC
+             LIMIT 200`
+          )
+          .all(filterClassroomId)
+      : db
+          .prepare(
+            `SELECT r.*, c.title AS classroom_title, c.subject AS classroom_subject, c.room_code
+             FROM classroom_resources r
+             JOIN classrooms c ON c.id = r.classroom_id
+             ORDER BY r.pinned DESC, r.created_at DESC
+             LIMIT 250`
+          )
+          .all();
+
+    const accessCache = new Map<string, boolean>();
+    const visible = rows.filter((r) => {
+      if (!accessCache.has(r.classroom_id)) {
+        const clsRow = getClassroomRow(r.classroom_id);
+        accessCache.set(r.classroom_id, Boolean(clsRow && canAccessClassroom(u, clsRow)));
+      }
+      return accessCache.get(r.classroom_id);
+    });
+
+    return res.json({ resources: visible.map(mapResourceRow) });
+  });
+
+  app.get('/api/classrooms/:id/resources', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    const classId = String(req.params.id);
+    const clsRow = getClassroomRow(classId);
+    if (!clsRow || !canAccessClassroom(u, clsRow)) {
+      return res.status(404).json({ error: 'Classroom not found or access denied.' });
+    }
+    const rows: any[] = db
+      .prepare(
+        `SELECT r.*, c.title AS classroom_title, c.subject AS classroom_subject, c.room_code
+         FROM classroom_resources r
+         JOIN classrooms c ON c.id = r.classroom_id
+         WHERE r.classroom_id = ?
+         ORDER BY r.pinned DESC, r.created_at DESC
+         LIMIT 200`
+      )
+      .all(classId);
+    return res.json({ resources: rows.map(mapResourceRow) });
+  });
+
+  app.post(
+    '/api/classrooms/:id/resources',
+    requireRole('founder', 'institute', 'teacher'),
+    (req: AuthedRequest, res) => {
+      const u = req.authUser!;
+      const classId = String(req.params.id);
+      const clsRow = getClassroomRow(classId);
+      if (!clsRow || !canAccessClassroom(u, clsRow)) {
+        return res.status(404).json({ error: 'Classroom not found or access denied.' });
+      }
+
+      const {
+        title,
+        description,
+        category,
+        resourceType,
+        fileName,
+        dataBase64,
+        fileMime,
+        externalUrl,
+        noteContent,
+        pinned,
+      } = req.body || {};
+
+      const cleanTitle = String(title || '').trim().slice(0, 160);
+      if (cleanTitle.length < 2) {
+        return res.status(400).json({ error: 'Please enter a resource title (at least 2 characters).' });
+      }
+      const cleanDesc = String(description || '').trim().slice(0, 1000);
+      const cleanCategory = VALID_RESOURCE_CATEGORIES.has(String(category))
+        ? String(category)
+        : 'notes';
+      const cleanType = VALID_RESOURCE_TYPES.has(String(resourceType))
+        ? String(resourceType)
+        : 'file';
+
+      let savedFileUrl = '';
+      let savedFileName = '';
+      let savedFileMime = String(fileMime || '').trim().slice(0, 120);
+      let savedFileSize = 0;
+      let cleanExternalUrl = '';
+      let cleanNoteContent = '';
+
+      if (cleanType === 'file') {
+        if (!fileName || !dataBase64) {
+          return res.status(400).json({ error: 'Please select a file to upload.' });
+        }
+        try {
+          const uploaded = saveSafeUpload(String(fileName), String(dataBase64));
+          savedFileUrl = uploaded.url;
+          savedFileName = uploaded.safeName;
+          savedFileSize = uploaded.sizeBytes;
+        } catch (err: any) {
+          return res.status(400).json({ error: err?.message || 'File upload failed.' });
+        }
+      } else if (cleanType === 'link') {
+        cleanExternalUrl = sanitizeHttpUrl(String(externalUrl || '').trim());
+        if (!cleanExternalUrl) {
+          return res
+            .status(400)
+            .json({ error: 'Please enter a valid http:// or https:// resource link.' });
+        }
+      } else {
+        cleanNoteContent = String(noteContent || '').trim().slice(0, 12000);
+        if (cleanNoteContent.length < 5) {
+          return res
+            .status(400)
+            .json({ error: 'Please enter study note content (at least 5 characters).' });
+        }
+      }
+
+      const id = `res_${crypto.randomBytes(6).toString('hex')}`;
+      const now = Date.now();
+      const isPinned = pinned ? 1 : 0;
+
+      db.prepare(
+        `INSERT INTO classroom_resources (
+          id, classroom_id, institute_id, uploaded_by_uid, uploaded_by_name,
+          title, description, category, resource_type,
+          file_url, file_name, file_mime, file_size_bytes,
+          external_url, note_content, pinned, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        classId,
+        clsRow.institute_id || u.instituteId || null,
+        u.uid,
+        u.name,
+        cleanTitle,
+        cleanDesc,
+        cleanCategory,
+        cleanType,
+        savedFileUrl,
+        savedFileName,
+        savedFileMime,
+        savedFileSize,
+        cleanExternalUrl,
+        cleanNoteContent,
+        isPinned,
+        now
+      );
+
+      const enrolled: any[] = db
+        .prepare('SELECT student_uid FROM classroom_enrollments WHERE classroom_id = ?')
+        .all(classId);
+      for (const row of enrolled) {
+        createNotification(
+          row.student_uid,
+          `New Learning Resource: ${cleanTitle}`,
+          `${u.name} shared a new ${cleanCategory} resource in "${clsRow.title}". Access it anytime in Classroom Studio or Student Dashboard.`,
+          'announcement'
+        );
+      }
+
+      const createdRow: any = db
+        .prepare(
+          `SELECT r.*, c.title AS classroom_title, c.subject AS classroom_subject, c.room_code
+           FROM classroom_resources r
+           JOIN classrooms c ON c.id = r.classroom_id
+           WHERE r.id = ?`
+        )
+        .get(id);
+      const resource = mapResourceRow(createdRow);
+
+      broadcastToRoom(classId, {
+        type: 'resources:updated',
+        classroomId: classId,
+        resource,
+      });
+
+      writeAuditLog(
+        u.uid,
+        u.role,
+        clsRow.institute_id || u.instituteId || null,
+        'classroom_resource_shared',
+        'classroom_resource',
+        id,
+        `${cleanTitle} (${cleanType}) in ${clsRow.title}`
+      );
+
+      return res.status(201).json({ resource });
+    }
+  );
+
+  app.patch(
+    '/api/classrooms/:id/resources/:resourceId',
+    requireRole('founder', 'institute', 'teacher'),
+    (req: AuthedRequest, res) => {
+      const u = req.authUser!;
+      const classId = String(req.params.id);
+      const resourceId = String(req.params.resourceId);
+      const clsRow = getClassroomRow(classId);
+      if (!clsRow || !canAccessClassroom(u, clsRow)) {
+        return res.status(404).json({ error: 'Classroom not found or access denied.' });
+      }
+      const existing: any = db
+        .prepare('SELECT * FROM classroom_resources WHERE id = ? AND classroom_id = ?')
+        .get(resourceId, classId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Resource not found.' });
+      }
+
+      const nextTitle =
+        req.body?.title !== undefined
+          ? String(req.body.title).trim().slice(0, 160) || existing.title
+          : existing.title;
+      const nextDesc =
+        req.body?.description !== undefined
+          ? String(req.body.description).trim().slice(0, 1000)
+          : existing.description;
+      const nextPinned =
+        req.body?.pinned !== undefined ? (req.body.pinned ? 1 : 0) : existing.pinned;
+
+      db.prepare(
+        'UPDATE classroom_resources SET title = ?, description = ?, pinned = ? WHERE id = ?'
+      ).run(nextTitle, nextDesc, nextPinned, resourceId);
+
+      broadcastToRoom(classId, { type: 'resources:updated', classroomId: classId });
+      return res.json({ ok: true });
+    }
+  );
+
+  app.delete(
+    '/api/classrooms/:id/resources/:resourceId',
+    requireRole('founder', 'institute', 'teacher'),
+    (req: AuthedRequest, res) => {
+      const u = req.authUser!;
+      const classId = String(req.params.id);
+      const resourceId = String(req.params.resourceId);
+      const clsRow = getClassroomRow(classId);
+      if (!clsRow || !canAccessClassroom(u, clsRow)) {
+        return res.status(404).json({ error: 'Classroom not found or access denied.' });
+      }
+      const existing: any = db
+        .prepare('SELECT * FROM classroom_resources WHERE id = ? AND classroom_id = ?')
+        .get(resourceId, classId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Resource not found.' });
+      }
+
+      db.prepare('DELETE FROM classroom_resources WHERE id = ?').run(resourceId);
+
+      if (existing.file_url && String(existing.file_url).startsWith('/api/uploads/')) {
+        const storedName = String(existing.file_url).replace('/api/uploads/', '');
+        const safePath = resolveSafeFilePath(UPLOADS_DIR, storedName);
+        if (safePath && fs.existsSync(safePath)) {
+          try {
+            fs.unlinkSync(safePath);
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+      }
+
+      broadcastToRoom(classId, { type: 'resources:updated', classroomId: classId });
+      writeAuditLog(
+        u.uid,
+        u.role,
+        clsRow.institute_id || u.instituteId || null,
+        'classroom_resource_deleted',
+        'classroom_resource',
+        resourceId,
+        existing.title
+      );
+      return res.json({ ok: true });
+    }
+  );
+
   app.get('/api/board-templates', requireAuth, (_req, res) => {
     const rows: any[] = db.prepare('SELECT * FROM board_templates ORDER BY created_at DESC LIMIT 50').all();
     return res.json({
@@ -3511,9 +4030,31 @@ async function startServer() {
   // =========================================================================
   // HOMEWORK & ASSIGNMENT MANAGEMENT (Manual + AI-Generated + Grading)
   // =========================================================================
-  app.get('/api/homework', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/homework', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const u = req.authUser!;
+    if (u.role === 'fee_admin') {
+      return res.status(403).json({ error: 'Fee Admins only have access to fee collection and receipts.' });
+    }
     const classroomId = req.query.classroomId ? String(req.query.classroomId) : null;
+
+    const canAccessHomeworkClassroom = (clsId: string): boolean => {
+      const cls = getClassroomRow(clsId);
+      if (!cls) return false;
+      if (u.role === 'parent') {
+        if (!u.studentUid) return false;
+        const child: any = db.prepare('SELECT institute_id FROM users WHERE id = ?').get(u.studentUid);
+        if (child?.institute_id && cls.institute_id && child.institute_id === cls.institute_id) return true;
+        return Boolean(
+          db.prepare('SELECT 1 FROM classroom_enrollments WHERE classroom_id = ? AND student_uid = ?').get(cls.id, u.studentUid)
+        );
+      }
+      return canAccessClassroom(u, cls);
+    };
+
+    if (classroomId && !canAccessHomeworkClassroom(classroomId)) {
+      return res.status(403).json({ error: 'You do not have access to homework for this classroom.' });
+    }
+
     const rows: any[] = classroomId
       ? db
           .prepare(
@@ -3526,14 +4067,22 @@ async function startServer() {
           .prepare(
             `SELECT h.*, c.title as class_title FROM homework h
              LEFT JOIN classrooms c ON c.id = h.classroom_id
-             ORDER BY h.created_at DESC LIMIT 150`
+             ORDER BY h.created_at DESC LIMIT 300`
           )
           .all();
 
+    const accessCache = new Map<string, boolean>();
     const filtered = rows.filter((h) => {
+      if (!accessCache.has(h.classroom_id)) {
+        accessCache.set(h.classroom_id, canAccessHomeworkClassroom(h.classroom_id));
+      }
+      if (!accessCache.get(h.classroom_id)) return false;
       if (u.role === 'student') {
         if (h.status !== 'published') return false;
         if (h.assigned_student_uid && h.assigned_student_uid !== u.uid) return false;
+      } else if (u.role === 'parent') {
+        if (h.status !== 'published') return false;
+        if (h.assigned_student_uid && h.assigned_student_uid !== u.studentUid) return false;
       }
       return true;
     });
@@ -3546,6 +4095,10 @@ async function startServer() {
           ? db
               .prepare('SELECT * FROM homework_submissions WHERE homework_id = ? AND student_uid = ?')
               .get(h.id, u.uid)
+          : u.role === 'parent' && u.studentUid
+          ? db
+              .prepare('SELECT * FROM homework_submissions WHERE homework_id = ? AND student_uid = ?')
+              .get(h.id, u.studentUid)
           : null;
 
       return {
@@ -3607,6 +4160,10 @@ async function startServer() {
 
     if (!classroomId || !title) {
       return res.status(400).json({ error: 'Classroom and homework title are required.' });
+    }
+    const targetCls = getClassroomRow(String(classroomId));
+    if (!targetCls || !canAccessClassroom(u, targetCls)) {
+      return res.status(403).json({ error: 'You do not have permission to assign homework to this classroom.' });
     }
     const id = `hw_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
@@ -3702,7 +4259,12 @@ async function startServer() {
     return res.status(201).json({ ok: true });
   });
 
-  app.get('/api/homework/:id/submissions', requireRole('teacher', 'institute', 'founder'), (req, res) => {
+  app.get('/api/homework/:id/submissions', requireRole('teacher', 'institute', 'founder'), enforceRoleDataFilter(), (req: AuthedRequest, res) => {
+    const hw: any = db.prepare('SELECT * FROM homework WHERE id = ?').get(String(req.params.id));
+    if (!hw) return res.status(404).json({ error: 'Homework not found.' });
+    if (!canAccessClassroom(req.authUser!, getClassroomRow(hw.classroom_id))) {
+      return res.status(403).json({ error: 'You do not have access to submissions for this classroom.' });
+    }
     const rows: any[] = db
       .prepare('SELECT * FROM homework_submissions WHERE homework_id = ? ORDER BY submitted_at DESC')
       .all(String(req.params.id));
@@ -3725,10 +4287,15 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/homework/submissions/:subId/grade', requireRole('teacher', 'institute', 'founder'), (req, res) => {
+  app.patch('/api/homework/submissions/:subId/grade', requireRole('teacher', 'institute', 'founder'), (req: AuthedRequest, res) => {
     const subId = String(req.params.subId);
     const sub: any = db.prepare('SELECT * FROM homework_submissions WHERE id = ?').get(subId);
     if (!sub) return res.status(404).json({ error: 'Submission not found.' });
+
+    const hw: any = db.prepare('SELECT * FROM homework WHERE id = ?').get(sub.homework_id);
+    if (!hw || !canAccessClassroom(req.authUser!, getClassroomRow(hw.classroom_id))) {
+      return res.status(403).json({ error: 'You do not have permission to grade submissions for this classroom.' });
+    }
 
     const { marks, feedback = '' } = req.body || {};
     const numMarks = Math.max(0, Math.min(1000, Number(marks) || 0));
@@ -3737,7 +4304,6 @@ async function startServer() {
       `UPDATE homework_submissions SET marks = ?, feedback = ?, status = 'graded', graded_at = ? WHERE id = ?`
     ).run(numMarks, String(feedback || '').slice(0, 1500), now, subId);
 
-    const hw: any = db.prepare('SELECT title, max_marks FROM homework WHERE id = ?').get(sub.homework_id);
     createNotification(
       sub.student_uid,
       `Homework Graded: ${hw?.title || 'Assignment'}`,
@@ -3751,14 +4317,33 @@ async function startServer() {
   // =========================================================================
   // ATTENDANCE MANAGEMENT (Manual Marking, Edits, Live Studio Tracking, Monthly Reports)
   // =========================================================================
-  app.get('/api/attendance', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/attendance', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const u = req.authUser!;
+    if (u.role === 'fee_admin') {
+      return res.status(403).json({ error: 'Fee Admins only have access to fee collection and receipts.' });
+    }
     const classroomId = req.query.classroomId ? String(req.query.classroomId) : null;
     if (classroomId) {
+      const cls = getClassroomRow(classroomId);
+      if (u.role === 'parent') {
+        if (!u.studentUid) return res.json({ records: [] });
+        const child: any = db.prepare('SELECT institute_id FROM users WHERE id = ?').get(u.studentUid);
+        const enrolled = Boolean(
+          db.prepare('SELECT 1 FROM classroom_enrollments WHERE classroom_id = ? AND student_uid = ?').get(classroomId, u.studentUid)
+        );
+        const sameInst = Boolean(child?.institute_id && cls?.institute_id && child.institute_id === cls.institute_id);
+        if (!enrolled && !sameInst) {
+          return res.status(403).json({ error: 'You do not have access to this classroom attendance.' });
+        }
+        const records = getRoomAttendance(classroomId).filter((r) => r.participantUid === u.studentUid);
+        return res.json({ records });
+      }
+      if (!cls || !canAccessClassroom(u, cls)) {
+        return res.status(403).json({ error: 'You do not have access to attendance for this classroom.' });
+      }
       const records = getRoomAttendance(classroomId);
       return res.json({
-        records:
-          u.role === 'student' ? records.filter((r) => r.participantUid === u.uid) : records,
+        records: u.role === 'student' ? records.filter((r) => r.participantUid === u.uid) : records,
       });
     }
 
@@ -3768,22 +4353,63 @@ async function startServer() {
         .prepare(
           `SELECT a.*, c.title as class_title FROM attendance_records a
            LEFT JOIN classrooms c ON c.id = a.classroom_id
-           WHERE a.participant_uid = ? ORDER BY a.joined_at DESC LIMIT 300`
+           LEFT JOIN users u ON u.id = a.participant_uid
+           WHERE a.participant_uid = ? AND COALESCE(u.role, a.role) = 'student'
+           ORDER BY a.joined_at DESC LIMIT 300`
         )
         .all(u.uid);
-    } else if (u.role === 'institute' && u.instituteId) {
-      rows = db
-        .prepare(
-          `SELECT a.*, c.title as class_title FROM attendance_records a
-           JOIN classrooms c ON c.id = a.classroom_id
-           WHERE c.institute_id = ? ORDER BY a.joined_at DESC LIMIT 500`
-        )
-        .all(u.instituteId);
+    } else if (u.role === 'parent') {
+      rows = u.studentUid
+        ? db
+            .prepare(
+              `SELECT a.*, c.title as class_title FROM attendance_records a
+               LEFT JOIN classrooms c ON c.id = a.classroom_id
+               LEFT JOIN users u ON u.id = a.participant_uid
+               WHERE a.participant_uid = ? AND COALESCE(u.role, a.role) = 'student'
+               ORDER BY a.joined_at DESC LIMIT 300`
+            )
+            .all(u.studentUid)
+        : [];
+    } else if (u.role === 'institute') {
+      rows = u.instituteId
+        ? db
+            .prepare(
+              `SELECT a.*, c.title as class_title FROM attendance_records a
+               JOIN classrooms c ON c.id = a.classroom_id
+               LEFT JOIN users u ON u.id = a.participant_uid
+               WHERE c.institute_id = ? AND COALESCE(u.role, a.role) = 'student'
+               ORDER BY a.joined_at DESC LIMIT 500`
+            )
+            .all(u.instituteId)
+        : [];
+    } else if (u.role === 'teacher') {
+      rows = u.instituteId
+        ? db
+            .prepare(
+              `SELECT a.*, c.title as class_title FROM attendance_records a
+               JOIN classrooms c ON c.id = a.classroom_id
+               LEFT JOIN users u ON u.id = a.participant_uid
+               WHERE (c.owner_uid = ? OR c.institute_id = ?) AND COALESCE(u.role, a.role) = 'student'
+               ORDER BY a.joined_at DESC LIMIT 500`
+            )
+            .all(u.uid, u.instituteId)
+        : db
+            .prepare(
+              `SELECT a.*, c.title as class_title FROM attendance_records a
+               JOIN classrooms c ON c.id = a.classroom_id
+               LEFT JOIN users u ON u.id = a.participant_uid
+               WHERE c.owner_uid = ? AND COALESCE(u.role, a.role) = 'student'
+               ORDER BY a.joined_at DESC LIMIT 500`
+            )
+            .all(u.uid);
     } else {
+      // Founder oversees student attendance across the platform (never counting staff/founder as students)
       rows = db
         .prepare(
           `SELECT a.*, c.title as class_title FROM attendance_records a
            LEFT JOIN classrooms c ON c.id = a.classroom_id
+           LEFT JOIN users u ON u.id = a.participant_uid
+           WHERE COALESCE(u.role, a.role) = 'student'
            ORDER BY a.joined_at DESC LIMIT 500`
         )
         .all();
@@ -3798,7 +4424,7 @@ async function startServer() {
         participantUid: r.participant_uid,
         participantName: r.participant_name,
         participantEmail: r.participant_email || '',
-        role: r.role,
+        role: 'student',
         status: r.status,
         source: r.source || 'studio_live',
         joinedAt: Number(r.joined_at),
@@ -3811,7 +4437,7 @@ async function startServer() {
   });
 
   // Teacher manually marks or corrects attendance (NEVER auto-marked just from clicking Meet link!)
-  app.post('/api/attendance/manual', requireRole('teacher', 'institute', 'founder'), (req, res) => {
+  app.post('/api/attendance/manual', requireRole('teacher', 'institute', 'founder'), (req: AuthedRequest, res) => {
     const {
       classroomId,
       participantName,
@@ -3825,8 +4451,18 @@ async function startServer() {
     if (!classroomId || !participantName) {
       return res.status(400).json({ error: 'Classroom and student name are required.' });
     }
+    const cls = getClassroomRow(String(classroomId));
+    if (!cls || !canAccessClassroom(req.authUser!, cls)) {
+      return res.status(403).json({ error: 'You do not have permission to mark attendance for this classroom.' });
+    }
     if (!['present', 'absent', 'late', 'excused'].includes(status)) {
       return res.status(400).json({ error: 'Invalid attendance status.' });
+    }
+    if (participantUid) {
+      const targetUser: any = db.prepare('SELECT role FROM users WHERE id = ?').get(String(participantUid));
+      if (targetUser && targetUser.role !== 'student') {
+        return res.status(400).json({ error: 'Only student accounts can be marked in class attendance.' });
+      }
     }
 
     const id = `att_${crypto.randomBytes(6).toString('hex')}`;
@@ -3862,10 +4498,13 @@ async function startServer() {
     return res.status(201).json({ ok: true, id });
   });
 
-  app.patch('/api/attendance/:id', requireRole('teacher', 'institute', 'founder'), (req, res) => {
+  app.patch('/api/attendance/:id', requireRole('teacher', 'institute', 'founder'), (req: AuthedRequest, res) => {
     const id = String(req.params.id);
     const rec: any = db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id);
     if (!rec) return res.status(404).json({ error: 'Attendance record not found.' });
+    if (!canAccessClassroom(req.authUser!, getClassroomRow(rec.classroom_id))) {
+      return res.status(403).json({ error: 'You do not have permission to edit attendance for this classroom.' });
+    }
 
     const { status, notes } = req.body || {};
     const nextStatus = ['present', 'absent', 'late', 'excused', 'left_early'].includes(status)
@@ -3882,7 +4521,7 @@ async function startServer() {
   // =========================================================================
   // RECORDINGS LIBRARY
   // =========================================================================
-  app.get('/api/recordings', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/recordings', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const u = req.authUser!;
     const classroomId = req.query.classroomId ? String(req.query.classroomId) : null;
     const allRows: any[] = classroomId
@@ -4044,20 +4683,21 @@ async function startServer() {
   // =========================================================================
   // NOTIFICATIONS & ANNOUNCEMENTS
   // =========================================================================
-  app.get('/api/notifications', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/notifications', requireAuth, enforceRoleDataFilter(), (req: AuthedRequest, res) => {
     const rows: any[] = db
       .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 60')
       .all(req.authUser!.uid);
+    const mapped = rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      title: r.title,
+      body: r.body,
+      kind: r.kind,
+      isRead: Boolean(r.is_read),
+      createdAt: Number(r.created_at),
+    }));
     return res.json({
-      notifications: rows.map((r) => ({
-        id: r.id,
-        userId: r.user_id,
-        title: r.title,
-        body: r.body,
-        kind: r.kind,
-        isRead: Boolean(r.is_read),
-        createdAt: Number(r.created_at),
-      })),
+      notifications: filterNotificationsByRole(req.authUser!, mapped),
     });
   });
 
@@ -4067,13 +4707,43 @@ async function startServer() {
   });
 
   app.post('/api/announcements', requireRole('teacher', 'institute', 'founder'), (req: AuthedRequest, res) => {
+    const u = req.authUser!;
     const { title, body, classroomId } = req.body || {};
     if (!title || !body) return res.status(400).json({ error: 'Title and message are required.' });
-    const targets: any[] = classroomId
-      ? db.prepare('SELECT student_uid as id FROM classroom_enrollments WHERE classroom_id = ?').all(String(classroomId))
-      : req.authUser!.instituteId
-      ? db.prepare('SELECT id FROM users WHERE institute_id = ?').all(req.authUser!.instituteId)
-      : db.prepare("SELECT id FROM users WHERE role = 'student' LIMIT 100").all();
+    let targets: any[] = [];
+    if (classroomId) {
+      const cls = getClassroomRow(String(classroomId));
+      if (!cls || !canAccessClassroom(u, cls)) {
+        return res.status(403).json({ error: 'You do not have permission to announce to this classroom.' });
+      }
+      targets = db
+        .prepare('SELECT student_uid as id FROM classroom_enrollments WHERE classroom_id = ?')
+        .all(String(classroomId));
+    } else if (u.role === 'founder') {
+      targets = db.prepare("SELECT id FROM users WHERE role = 'student' LIMIT 200").all();
+    } else if (u.role === 'institute' && u.instituteId) {
+      targets = db
+        .prepare("SELECT id FROM users WHERE institute_id = ? AND role IN ('student', 'teacher')")
+        .all(u.instituteId);
+    } else if (u.role === 'teacher') {
+      targets = u.instituteId
+        ? db
+            .prepare(
+              `SELECT DISTINCT u.id FROM users u
+               LEFT JOIN classroom_enrollments ce ON ce.student_uid = u.id
+               LEFT JOIN classrooms c ON c.id = ce.classroom_id
+               WHERE u.role = 'student' AND (u.institute_id = ? OR c.owner_uid = ?)`
+            )
+            .all(u.instituteId, u.uid)
+        : db
+            .prepare(
+              `SELECT DISTINCT ce.student_uid as id
+               FROM classroom_enrollments ce
+               JOIN classrooms c ON c.id = ce.classroom_id
+               WHERE c.owner_uid = ?`
+            )
+            .all(u.uid);
+    }
 
     for (const t of targets) {
       createNotification(t.id, String(title), String(body), 'announcement');
@@ -4128,34 +4798,36 @@ async function startServer() {
         const now = Date.now();
         const todayStr = new Date(now).toISOString().slice(0, 10);
 
-        const existingAtt: any = db
-          .prepare(
-            "SELECT * FROM attendance_records WHERE classroom_id = ? AND participant_uid = ? AND session_date = ? AND source = 'studio_live'"
-          )
-          .get(classroomId, uid, todayStr);
-
-        let attendanceId: string;
+        let attendanceId = '';
         let baseDurationSeconds = 0;
 
-        if (existingAtt) {
-          attendanceId = existingAtt.id;
-          baseDurationSeconds = Number(existingAtt.duration_seconds || 0);
-          db.prepare(
-            `UPDATE attendance_records SET is_online = 1, left_at = NULL, participant_name = ?, participant_email = ? WHERE id = ?`
-          ).run(name, email, attendanceId);
-        } else {
-          attendanceId = `att_${crypto.randomBytes(6).toString('hex')}`;
-          const lateMs = Number(classRow.late_threshold_minutes ?? 10) * 60 * 1000;
-          const elapsed = now - Number(classRow.session_started_at || now);
-          const isStaff = role !== 'student';
-          const status = isStaff || elapsed <= lateMs ? 'present' : 'late';
+        // Only track students in attendance_records — Founder, Institute Admins, and Teachers are hosts/staff, never students.
+        if (role === 'student') {
+          const existingAtt: any = db
+            .prepare(
+              "SELECT * FROM attendance_records WHERE classroom_id = ? AND participant_uid = ? AND session_date = ? AND source = 'studio_live'"
+            )
+            .get(classroomId, uid, todayStr);
 
-          db.prepare(
-            `INSERT INTO attendance_records (
-              id, classroom_id, session_date, participant_uid, participant_name, participant_email,
-              role, status, source, joined_at, left_at, duration_seconds, is_online, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'studio_live', ?, NULL, 0, 1, '')`
-          ).run(attendanceId, classroomId, todayStr, uid, name, email, role, status, now);
+          if (existingAtt) {
+            attendanceId = existingAtt.id;
+            baseDurationSeconds = Number(existingAtt.duration_seconds || 0);
+            db.prepare(
+              `UPDATE attendance_records SET is_online = 1, left_at = NULL, participant_name = ?, participant_email = ?, role = 'student' WHERE id = ?`
+            ).run(name, email, attendanceId);
+          } else {
+            attendanceId = `att_${crypto.randomBytes(6).toString('hex')}`;
+            const lateMs = Number(classRow.late_threshold_minutes ?? 10) * 60 * 1000;
+            const elapsed = now - Number(classRow.session_started_at || now);
+            const status = elapsed <= lateMs ? 'present' : 'late';
+
+            db.prepare(
+              `INSERT INTO attendance_records (
+                id, classroom_id, session_date, participant_uid, participant_name, participant_email,
+                role, status, source, joined_at, left_at, duration_seconds, is_online, notes
+              ) VALUES (?, ?, ?, ?, ?, ?, 'student', ?, 'studio_live', ?, NULL, 0, 1, '')`
+            ).run(attendanceId, classroomId, todayStr, uid, name, email, status, now);
+          }
         }
 
         activeClient = {
@@ -4384,7 +5056,7 @@ async function startServer() {
           if (typeof msg.x !== 'number' || typeof msg.y !== 'number') return;
           broadcastToRoom(
             classroomId,
-            { type: 'cursor:move', uid, name, color: activeClient.color, x: msg.x, y: msg.y },
+            { type: 'cursor:move', uid, name, role, color: activeClient.color, x: msg.x, y: msg.y },
             ws
           );
           break;
@@ -4496,13 +5168,13 @@ async function startServer() {
       roomClients.get(classroomId)?.forEach((c) => {
         if (c.uid === uid) stillConnected = true;
       });
-      if (!stillConnected) {
+      if (!stillConnected && role === 'student' && attendanceId) {
         const now = Date.now();
         const totalDuration = baseDurationSeconds + Math.max(0, Math.floor((now - joinedAt) / 1000));
         const attRow: any = db.prepare('SELECT status FROM attendance_records WHERE id = ?').get(attendanceId);
         let nextStatus = attRow?.status || 'present';
         const classRow = getClassroomRow(classroomId);
-        if (role === 'student' && classRow?.status === 'active' && totalDuration < 120) {
+        if (classRow?.status === 'active' && totalDuration < 120) {
           nextStatus = 'left_early';
         }
         db.prepare(
@@ -4523,7 +5195,7 @@ async function startServer() {
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+    const vite = await createViteServer({ server: { middlewareMode: true, hmr: false }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -4534,11 +5206,11 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Deskboard platform listening on http://0.0.0.0:${PORT}`);
+    console.log(`EDU by DeenJourney platform listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start Deskboard server:', err);
+  console.error('Failed to start EDU by DeenJourney server:', err);
   process.exit(1);
 });

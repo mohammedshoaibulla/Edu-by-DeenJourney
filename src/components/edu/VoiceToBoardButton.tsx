@@ -201,7 +201,7 @@ export const VoiceToBoardButton: React.FC<VoiceToBoardButtonProps> = ({
           </div>
 
           <p className="mt-1 text-[11px] text-slate-500">
-            Speak naturally while teaching — Deskboard converts your voice into clean board notes, equations, or flowcharts.
+            Speak naturally while teaching — EDU by DeenJourney converts your voice into clean board notes, equations, or flowcharts.
           </p>
 
           <div className="mt-3 flex gap-1">

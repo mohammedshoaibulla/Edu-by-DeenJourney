@@ -451,7 +451,7 @@ export const AnswerSheetGraderPanel: React.FC = () => {
                   <p className="font-bold text-slate-900 dark:text-white">
                     {s.studentName} — {s.examTitle} ({s.subject})
                   </p>
-                  <p className="text-slate-500">{s.feedback || 'Evaluated via Deskboard AI Sheet Grader'}</p>
+                  <p className="text-slate-500">{s.feedback || 'Evaluated via EDU by DeenJourney AI Sheet Grader'}</p>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-sm font-extrabold text-blue-700 dark:text-blue-400">

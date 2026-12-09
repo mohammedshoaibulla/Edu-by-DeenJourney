@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Calculator,
   Check,
@@ -46,6 +47,7 @@ import { isDarkBoardSurface, SmartCanvas, type SmartCanvasHandle } from './Smart
 import { VoiceToBoardButton } from './edu/VoiceToBoardButton';
 import { VirtualScienceLab } from './edu/VirtualScienceLab';
 import { apiFetch } from '../lib/api';
+import { useEscapeKey } from '../lib/keyboardShortcuts';
 import { getAccessToken, googleSignIn } from '../lib/firebase';
 import { createGoogleMeetSpace } from '../lib/googleWorkspace';
 import { sampleGraphFunction } from '../utils/mathParser';
@@ -63,6 +65,7 @@ import type {
 interface AdvancedWhiteboardProps {
   initialMeetUri?: string;
   onMeetCreated?: (uri: string) => void;
+  onExit?: () => void;
 }
 
 const STROKE_COLORS = [
@@ -147,6 +150,7 @@ const INITIAL_PAGES: BoardPage[] = [
 export const AdvancedWhiteboard: React.FC<AdvancedWhiteboardProps> = ({
   initialMeetUri = '',
   onMeetCreated,
+  onExit,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<SmartCanvasHandle>(null);
@@ -178,6 +182,19 @@ export const AdvancedWhiteboard: React.FC<AdvancedWhiteboardProps> = ({
   const [showShapesMenu, setShowShapesMenu] = useState(false);
   const [showMathDrawer, setShowMathDrawer] = useState(false);
   const [showBoardMenu, setShowBoardMenu] = useState(false);
+
+  useEscapeKey(showBoardMenu, () => setShowBoardMenu(false));
+  useEscapeKey(showShapesMenu, () => setShowShapesMenu(false));
+  useEscapeKey(showMathDrawer, () => setShowMathDrawer(false));
+  useEscapeKey(showScienceLab, () => setShowScienceLab(false));
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
 
   // Draggable on-canvas geometry instruments
   const [geometryTools, setGeometryTools] = useState<GeometryToolState>({
@@ -537,8 +554,9 @@ export const AdvancedWhiteboard: React.FC<AdvancedWhiteboardProps> = ({
     if (!url) return;
     const a = document.createElement('a');
     a.href = url;
-    a.download = `deskboard-page-${activePageIndex + 1}.${format}`;
+    a.download = `edu-by-deenjourney-page-${activePageIndex + 1}.${format}`;
     a.click();
+    setShowBoardMenu(false);
   };
 
   const toggleFullscreen = () => {
@@ -549,14 +567,35 @@ export const AdvancedWhiteboard: React.FC<AdvancedWhiteboardProps> = ({
     }
   };
 
+  const handleExitBoard = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+      setIsFullscreen(false);
+    }
+    onExit?.();
+  };
+
   return (
     <div
       ref={stageRef}
-      className="flex h-[calc(100vh-6.75rem)] sm:h-[calc(100vh-4rem)] flex-col overflow-hidden bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100"
+      className={`flex flex-col overflow-hidden bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 ${
+        isFullscreen ? 'h-screen w-screen' : 'h-[calc(100vh-6.75rem)] sm:h-[calc(100vh-4rem)]'
+      }`}
     >
       {/* Top Advanced Whiteboard Studio Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 no-print dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-2">
+          {onExit && (
+            <button
+              type="button"
+              onClick={handleExitBoard}
+              title="Exit Board"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Exit</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSolveProblem}
@@ -596,60 +635,109 @@ export const AdvancedWhiteboard: React.FC<AdvancedWhiteboardProps> = ({
               Surface & Export
             </button>
             {showBoardMenu && (
-              <div className="absolute left-0 z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                <p className="text-xs font-semibold text-slate-500">Board Surface</p>
-                <div className="mt-2 grid grid-cols-2 gap-1.5">
-                  {SURFACES.map((s) => (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setShowBoardMenu(false)}
+                  aria-hidden="true"
+                />
+                <div className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Board Surface
+                    </p>
                     <button
-                      key={s.id}
                       type="button"
-                      onClick={() => handleSurfaceChange(s.id)}
-                      className={`rounded-md border px-2 py-1 text-left text-[11px] font-medium ${
-                        surface === s.id
-                          ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                          : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                      }`}
+                      onClick={() => setShowBoardMenu(false)}
+                      aria-label="Close surface menu"
+                      title="Close"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                     >
-                      {s.label}
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  ))}
-                </div>
-                {surface === 'custom' && (
-                  <div className="mt-2 flex items-center justify-between text-xs">
-                    <span>Custom Background</span>
-                    <input
-                      type="color"
-                      value={customBgColor}
-                      onChange={(e) => handleSurfaceChange('custom', e.target.value)}
-                    />
                   </div>
-                )}
-                <div className="my-2.5 border-t border-slate-100 dark:border-slate-800" />
-                <p className="text-xs font-semibold text-slate-500">Export Board</p>
-                <div className="mt-1.5 flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => downloadImage('png')}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    <Download className="h-3 w-3" /> PNG
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadImage('jpg')}
-                    className="flex-1 rounded-md border border-slate-200 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    JPG
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    <Printer className="h-3 w-3" /> PDF
-                  </button>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    {SURFACES.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          handleSurfaceChange(s.id);
+                          if (s.id !== 'custom') setShowBoardMenu(false);
+                        }}
+                        className={`rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
+                          surface === s.id
+                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                  {surface === 'custom' && (
+                    <div className="mt-2 flex items-center justify-between text-xs">
+                      <span>Custom Background</span>
+                      <input
+                        type="color"
+                        value={customBgColor}
+                        onChange={(e) => handleSurfaceChange('custom', e.target.value)}
+                      />
+                    </div>
+                  )}
+                  <div className="my-2.5 border-t border-slate-100 dark:border-slate-800" />
+                  <p className="text-xs font-semibold text-slate-500">Export Board</p>
+                  <div className="mt-1.5 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => downloadImage('png')}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Download className="h-3 w-3" /> PNG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadImage('jpg')}
+                      className="flex-1 rounded-md border border-slate-200 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      JPG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBoardMenu(false);
+                        window.print();
+                      }}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Printer className="h-3 w-3" /> PDF
+                    </button>
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                    {onExit ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBoardMenu(false);
+                          handleExitBoard();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                      >
+                        <ArrowLeft className="h-3 w-3" /> Exit Board
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowBoardMenu(false)}
+                      className="rounded-md bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                    >
+                      Done
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </>
             )}
           </div>
 
@@ -720,10 +808,21 @@ export const AdvancedWhiteboard: React.FC<AdvancedWhiteboardProps> = ({
           <button
             type="button"
             onClick={toggleFullscreen}
-            title="Toggle Fullscreen"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+            title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+              isFullscreen
+                ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300'
+                : 'w-8 border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+            }`}
           >
-            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" />
+                <span>Exit Fullscreen</span>
+              </>
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
           </button>
 
           <button

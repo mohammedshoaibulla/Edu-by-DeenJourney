@@ -35,10 +35,12 @@ interface FeeInvoice {
 }
 
 interface FeeSummary {
-  totalBilled: number;
-  totalCollected: number;
+  totalBilled?: number;
+  totalCollected?: number;
   totalPending: number;
-  totalDiscount: number;
+  totalDiscount?: number;
+  myPaidAmount?: number;
+  myPendingAmount?: number;
   paidCount: number;
   pendingCount: number;
 }
@@ -54,7 +56,8 @@ interface FeeManagementPanelProps {
 }
 
 export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) => {
-  const canManage = role === 'founder' || role === 'institute' || role === 'teacher';
+  const isRestrictedRole = role === 'teacher';
+  const canManage = role === 'founder' || role === 'institute' || role === 'fee_admin';
   const [invoices, setInvoices] = useState<FeeInvoice[]>([]);
   const [summary, setSummary] = useState<FeeSummary>({
     totalBilled: 0,
@@ -94,6 +97,10 @@ export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) 
   useEscapeKey(Boolean(receiptInvoice), () => setReceiptInvoice(null));
 
   const loadData = useCallback(async () => {
+    if (isRestrictedRole) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -104,7 +111,18 @@ export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) 
           : Promise.resolve({ students: [] }),
       ]);
       setInvoices(feeRes.invoices || []);
-      setSummary(feeRes.summary);
+      setSummary(
+        feeRes.summary || {
+          totalBilled: 0,
+          totalCollected: 0,
+          totalPending: 0,
+          totalDiscount: 0,
+          myPaidAmount: 0,
+          myPendingAmount: 0,
+          paidCount: 0,
+          pendingCount: 0,
+        }
+      );
       setActiveOffer(feeRes.activeOffer || null);
       setStudents(dirRes.students || []);
     } catch (err: any) {
@@ -112,11 +130,19 @@ export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) 
     } finally {
       setLoading(false);
     }
-  }, [canManage]);
+  }, [canManage, isRestrictedRole]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  if (isRestrictedRole) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+        Fee details and student billing records are strictly private and restricted to Institute Admins, designated Fee Admins, the Founder, and the respective student/parent.
+      </div>
+    );
+  }
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -235,33 +261,50 @@ export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) 
         </div>
       </div>
 
-      {/* Summary Stats */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500">Total Billed</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-slate-900 dark:text-white">
-            ₹{summary.totalBilled.toLocaleString()}
-          </p>
+      {/* Summary Stats — institutional revenue KPIs restricted to Founder/Institute/Fee Admin */}
+      {canManage ? (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500">Total Billed</p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-slate-900 dark:text-white">
+              ₹{(summary.totalBilled ?? 0).toLocaleString()}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500">Collected ({summary.paidCount} paid)</p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600">
+              ₹{(summary.totalCollected ?? 0).toLocaleString()}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500">Pending Balance ({summary.pendingCount})</p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-amber-600">
+              ₹{(summary.totalPending ?? 0).toLocaleString()}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500">Promo Discounts Granted</p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-blue-600">
+              ₹{(summary.totalDiscount ?? 0).toLocaleString()}
+            </p>
+          </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500">Collected ({summary.paidCount} paid)</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600">
-            ₹{summary.totalCollected.toLocaleString()}
-          </p>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500">Paid Invoices ({summary.paidCount})</p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600">
+              ₹{(summary.myPaidAmount ?? 0).toLocaleString()}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500">My Pending Balance ({summary.pendingCount})</p>
+            <p className="mt-1 font-display text-2xl font-extrabold text-amber-600">
+              ₹{(summary.myPendingAmount ?? summary.totalPending ?? 0).toLocaleString()}
+            </p>
+          </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500">Pending Balance ({summary.pendingCount})</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-amber-600">
-            ₹{summary.totalPending.toLocaleString()}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-medium text-slate-500">Promo Discounts Granted</p>
-          <p className="mt-1 font-display text-2xl font-extrabold text-blue-600">
-            ₹{summary.totalDiscount.toLocaleString()}
-          </p>
-        </div>
-      </div>
+      )}
 
       {toast && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -484,7 +527,7 @@ export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) 
                     </button>
                   )}
 
-                  {canManage && (
+                  {canManage && role !== 'fee_admin' && (
                     <button
                       onClick={() => handleDeleteInvoice(inv.id)}
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
@@ -506,7 +549,7 @@ export const FeeManagementPanel: React.FC<FeeManagementPanelProps> = ({ role }) 
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-blue-600">Deskboard Official Fee Receipt</p>
+                <p className="text-xs font-bold uppercase tracking-wider text-blue-600">EDU by DeenJourney Official Fee Receipt</p>
                 <h3 className="mt-1 font-display text-lg font-extrabold text-slate-900 dark:text-white">
                   {receiptInvoice.receiptNo || 'PAID RECEIPT'}
                 </h3>

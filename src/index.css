@@ -177,19 +177,24 @@ html[data-touch-friendly="true"] [data-adaptive-content] select {
   body.printing-approval-letter,
   body.printing-approval-letter *,
   body.printing-offer-letter,
-  body.printing-offer-letter * {
+  body.printing-offer-letter *,
+  body.printing-official-document,
+  body.printing-official-document * {
     visibility: hidden;
   }
 
   body.printing-approval-letter #teacher-approval-request-sheet,
   body.printing-approval-letter #teacher-approval-request-sheet *,
   body.printing-offer-letter #official-offer-letter-sheet,
-  body.printing-offer-letter #official-offer-letter-sheet * {
+  body.printing-offer-letter #official-offer-letter-sheet *,
+  body.printing-official-document #official-credential-print-sheet,
+  body.printing-official-document #official-credential-print-sheet * {
     visibility: visible;
   }
 
   body.printing-approval-letter #teacher-approval-request-sheet,
-  body.printing-offer-letter #official-offer-letter-sheet {
+  body.printing-offer-letter #official-offer-letter-sheet,
+  body.printing-official-document #official-credential-print-sheet {
     position: fixed;
     left: 0;
     top: 0;

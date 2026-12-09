@@ -172,7 +172,7 @@ export const TeacherAnalyticsPanel: React.FC<TeacherAnalyticsPanelProps> = ({
   const handleExportCsv = () => {
     if (!data) return;
     downloadCsvFile(
-      `deskboard-student-analytics-${rangeDays}d.csv`,
+      `edu-by-deenjourney-student-analytics-${rangeDays}d.csv`,
       ['Student', 'Average Score (%)', 'Graded Assessments', 'Attendance (%)', 'Sessions Attended', 'Chat & Questions', 'Score Trend Delta (%)'],
       data.studentProgress.map((s) => [
         s.name,
@@ -493,7 +493,7 @@ export const TeacherAnalyticsPanel: React.FC<TeacherAnalyticsPanelProps> = ({
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={data!.scoreTrend} margin={{ top: 10, right: 16, left: -8, bottom: 0 }}>
                 <defs>
-                  <linearGradient id="deskboardScoreFill" x1="0" y1="0" x2="0" y2="1">
+                  <linearGradient id="eduScoreFill" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#2563EB" stopOpacity={0.28} />
                     <stop offset="95%" stopColor="#2563EB" stopOpacity={0.02} />
                   </linearGradient>
@@ -537,7 +537,7 @@ export const TeacherAnalyticsPanel: React.FC<TeacherAnalyticsPanelProps> = ({
                   name="Overall Avg"
                   stroke="#2563EB"
                   strokeWidth={2.5}
-                  fill="url(#deskboardScoreFill)"
+                  fill="url(#eduScoreFill)"
                   activeDot={{ r: 5 }}
                 />
                 <Line

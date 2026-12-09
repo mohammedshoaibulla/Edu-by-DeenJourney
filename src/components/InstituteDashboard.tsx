@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Award,
+  BadgeCheck,
   BookOpen,
   Brain,
   Briefcase,
@@ -18,8 +19,10 @@ import {
   Receipt,
   Settings,
   Shield,
+  ShieldAlert,
   Sun,
   UserCheck,
+  UserCog,
   Users,
   Video,
   X,
@@ -30,12 +33,16 @@ import { HomeworkModule } from './HomeworkModule';
 import { NotificationsBell } from './NotificationsBell';
 import { ClassroomBrainPanel } from './edu/ClassroomBrainPanel';
 import { PrivacyAuditPanel } from './edu/PrivacyAuditPanel';
+import { PrivacyPolicyContent } from './edu/PrivacyPolicyView';
 import { FeeManagementPanel } from './edu/FeeManagementPanel';
+import { InstituteFeeAdminsPanel } from './edu/InstituteFeeAdminsPanel';
+import { ConductGovernancePanel } from './edu/ConductGovernancePanel';
 import { SmartTimetablePanel } from './edu/SmartTimetablePanel';
 import { ReportCardsCertificatesPanel } from './edu/ReportCardsCertificatesPanel';
 import { ParentAlertsPanel } from './edu/ParentAlertsPanel';
 import { LoginApprovalsPanel } from './edu/LoginApprovalsPanel';
 import { TeacherHiringPanel } from './edu/TeacherHiringPanel';
+import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
 import { StatusBadge } from './edu/StatusBadge';
 import {
   DashboardSearchBar,
@@ -70,6 +77,9 @@ type InstTab =
   | 'academic_ai'
   | 'timetable'
   | 'fees'
+  | 'plan_billing'
+  | 'fee_admins'
+  | 'conduct'
   | 'report_cards'
   | 'parent_alerts'
   | 'teachers'
@@ -226,6 +236,9 @@ export const InstituteDashboard: React.FC<InstituteDashboardProps> = ({
     { id: 'academic_ai', label: 'AI Academic Monitor', shortLabel: 'AI Monitor', icon: Brain },
     { id: 'timetable', label: 'Smart Timetable', shortLabel: 'Timetable', icon: CalendarClock },
     { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', icon: Receipt },
+    { id: 'plan_billing', label: 'Plan Bills, Cert & IDs', shortLabel: 'Plan Bills', icon: BadgeCheck },
+    { id: 'fee_admins', label: 'Fee Admins (Max 5)', shortLabel: 'Fee Admins', icon: UserCog },
+    { id: 'conduct', label: 'Conduct & Parent Alerts', shortLabel: 'Conduct', icon: ShieldAlert },
     { id: 'report_cards', label: 'Report Cards & Certs', shortLabel: 'Reports', icon: Award },
     { id: 'parent_alerts', label: 'Parent Alerts & Digest', shortLabel: 'Alerts', icon: MessageCircle },
     { id: 'teachers', label: 'Teachers & Performance', shortLabel: 'Teachers', icon: Users },
@@ -233,7 +246,7 @@ export const InstituteDashboard: React.FC<InstituteDashboardProps> = ({
     { id: 'classrooms', label: 'Classrooms', shortLabel: 'Classes', icon: Video },
     { id: 'attendance', label: 'Attendance Reports', shortLabel: 'Attend', icon: CalendarCheck },
     { id: 'homework', label: 'Homework Monitor', shortLabel: 'Homework', icon: BookOpen },
-    { id: 'privacy', label: 'Privacy & Audit Logs', shortLabel: 'Privacy', icon: Shield },
+    { id: 'privacy', label: 'Privacy Policy & Audit', shortLabel: 'Privacy', icon: Shield },
     { id: 'settings', label: 'Details & Subscription', shortLabel: 'Details', icon: Settings },
   ];
 
@@ -364,6 +377,10 @@ export const InstituteDashboard: React.FC<InstituteDashboardProps> = ({
 
           {tab === 'hiring' && (
             <TeacherHiringPanel mode="institute" />
+          )}
+
+          {tab === 'plan_billing' && (
+            <AdminBillingCredentialsStudio mode="institute" />
           )}
 
           {tab === 'overview' && (
@@ -666,11 +683,20 @@ export const InstituteDashboard: React.FC<InstituteDashboardProps> = ({
 
           {tab === 'fees' && <FeeManagementPanel role="institute" />}
 
+          {tab === 'fee_admins' && <InstituteFeeAdminsPanel />}
+
+          {tab === 'conduct' && <ConductGovernancePanel mode="institute" />}
+
           {tab === 'report_cards' && <ReportCardsCertificatesPanel role="institute" />}
 
           {tab === 'parent_alerts' && <ParentAlertsPanel role="institute" />}
 
-          {tab === 'privacy' && <PrivacyAuditPanel user={user} />}
+          {tab === 'privacy' && (
+            <div className="space-y-8">
+              <PrivacyPolicyContent />
+              <PrivacyAuditPanel user={user} />
+            </div>
+          )}
     </AdaptiveDashboardShell>
   );
 };

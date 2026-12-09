@@ -840,7 +840,7 @@ export const VirtualScienceLab: React.FC<VirtualScienceLabProps> = ({
     } else {
       const a = document.createElement('a');
       a.href = dataUrl;
-      a.download = `deskboard_lab_${discipline}.png`;
+      a.download = `edu-by-deenjourney-lab-${discipline}.png`;
       a.click();
     }
   };

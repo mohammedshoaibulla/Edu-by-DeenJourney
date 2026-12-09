@@ -101,7 +101,7 @@ export const AccountApprovalLetterStudio: React.FC<AccountApprovalLetterStudioPr
   const [forceBlankPlaceholder, setForceBlankPlaceholder] = useState(false);
   const [customStatement, setCustomStatement] = useState(
     initialStatement ||
-      'I formally request verification and approval of my Deskboard Teacher account so that I may conduct interactive classes, manage student attendance and coursework, and verify student login requests in accordance with institutional policies.'
+      'I formally request verification and approval of my EDU by DeenJourney Teacher account so that I may conduct interactive classes, manage student attendance and coursework, and verify student login requests in accordance with institutional policies.'
   );
   const [copied, setCopied] = useState(false);
   const [uploadError, setUploadError] = useState('');
@@ -125,12 +125,12 @@ export const AccountApprovalLetterStudio: React.FC<AccountApprovalLetterStudioPr
       return [recipientTitle.trim() || 'The Institution Administrator', inst];
     }
     if (addresseeTarget === 'founder') {
-      return ['The Founder / Platform Administrator', 'Deskboard Academic Governance', `Affiliated Institution: ${inst}`];
+      return ['The Founder / Platform Administrator', 'EDU by DeenJourney Academic Governance', `Affiliated Institution: ${inst}`];
     }
     return [
       recipientTitle.trim() || 'The Principal / Institution Administrator',
       inst,
-      'Forwarded for Stage 2 Final Approval to: The Founder / Platform Administrator, Deskboard',
+      'Forwarded for Stage 2 Final Approval to: The Founder / Platform Administrator, EDU by DeenJourney',
     ];
   }, [addresseeTarget, instituteName, recipientTitle]);
 

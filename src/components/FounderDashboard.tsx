@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Award,
+  BadgeCheck,
   Briefcase,
   Building2,
   Compass,
@@ -17,6 +18,7 @@ import {
   Receipt,
   Save,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Tag,
@@ -31,10 +33,13 @@ import { useEscapeKey } from '../lib/keyboardShortcuts';
 import { FormBuilder } from './FormBuilder';
 import { NotificationsBell } from './NotificationsBell';
 import { PrivacyAuditPanel } from './edu/PrivacyAuditPanel';
+import { PrivacyPolicyContent } from './edu/PrivacyPolicyView';
+import { ConductGovernancePanel } from './edu/ConductGovernancePanel';
 import { FeeManagementPanel } from './edu/FeeManagementPanel';
 import { ReportCardsCertificatesPanel } from './edu/ReportCardsCertificatesPanel';
 import { LoginApprovalsPanel } from './edu/LoginApprovalsPanel';
 import { TeacherHiringPanel } from './edu/TeacherHiringPanel';
+import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
 import { StatusBadge } from './edu/StatusBadge';
 import {
   DashboardSearchBar,
@@ -68,8 +73,10 @@ interface FounderDashboardProps {
 type FounderTab =
   | 'overview'
   | 'approvals'
+  | 'conduct'
   | 'hiring'
   | 'institutes'
+  | 'billing_credentials'
   | 'pricing'
   | 'fees'
   | 'report_cards'
@@ -155,7 +162,7 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
 
   const updateInstitute = async (
     id: string,
-    patch: { status?: string; plan?: string; aiDailyLimit?: number }
+    patch: { status?: string; plan?: string; aiDailyLimit?: number; suspensionReason?: string }
   ) => {
     try {
       await apiFetch(`/api/founder/institutes/${id}`, {
@@ -272,6 +279,12 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
       badgeCount: pendingApprovals.length,
     },
     {
+      id: 'conduct',
+      label: 'Conduct & Suspensions',
+      shortLabel: 'Conduct',
+      icon: ShieldAlert,
+    },
+    {
       id: 'hiring',
       label: 'Teacher Hiring Offers',
       shortLabel: 'Offers',
@@ -279,13 +292,14 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
       badgeCount: pendingOffers.length,
     },
     { id: 'institutes', label: 'Institutes & Plans', shortLabel: 'Institutes', icon: Building2 },
+    { id: 'billing_credentials', label: 'Plan Billing, Certs & ID Cards', shortLabel: 'Billing & IDs', icon: BadgeCheck },
     { id: 'pricing', label: 'Pricing & Offers', shortLabel: 'Pricing', icon: Tag },
     { id: 'fees', label: 'Fees & Revenue', shortLabel: 'Fees', icon: Receipt },
     { id: 'report_cards', label: 'Report Cards & Certs', shortLabel: 'Reports', icon: Award },
     { id: 'forms', label: 'Custom Form Builder', shortLabel: 'Forms', icon: FileSpreadsheet },
     { id: 'users', label: 'Users & Permissions', shortLabel: 'Users', icon: Users },
     { id: 'classrooms', label: 'Classrooms & Recordings', shortLabel: 'Classes', icon: Video },
-    { id: 'audit', label: 'Privacy & Audit Logs', shortLabel: 'Audit', icon: ShieldCheck },
+    { id: 'audit', label: 'Privacy Policy & Audit', shortLabel: 'Privacy', icon: ShieldCheck },
     { id: 'settings', label: 'AI Limits & Settings', shortLabel: 'Platform', icon: Settings },
     { id: 'contacts', label: 'Contact Enquiries', shortLabel: 'Enquiries', icon: Mail },
   ];
@@ -389,6 +403,10 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
 
           {tab === 'hiring' && (
             <TeacherHiringPanel mode="founder" />
+          )}
+
+          {tab === 'billing_credentials' && (
+            <AdminBillingCredentialsStudio mode="founder" />
           )}
 
           {tab === 'overview' && (
@@ -508,6 +526,13 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
                           Admin: {inst.adminName} ({inst.adminEmail}) · {inst.teacherCount || 0} teachers ·{' '}
                           {inst.studentCount || 0} students · {inst.classroomCount || 0} classes
                         </p>
+                        {(inst.isSuspended || inst.status === 'suspended') && (
+                          <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
+                            Suspended:{' '}
+                            {inst.suspensionReason ||
+                              'Suspended by Founder due to conduct or compliance policy violation.'}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -529,13 +554,28 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
                           title="Daily AI Quota"
                           className="w-24 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
                         />
-                        {inst.status !== 'approved' && (
+                        {(inst.status !== 'approved' || inst.isSuspended) && (
                           <button
                             type="button"
                             onClick={() => updateInstitute(inst.id, { status: 'approved' })}
                             className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
                           >
-                            Approve
+                            {inst.isSuspended ? 'Restore' : 'Approve'}
+                          </button>
+                        )}
+                        {!inst.isSuspended && inst.status === 'approved' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateInstitute(inst.id, {
+                                status: 'suspended',
+                                suspensionReason:
+                                  'Institution suspended by Founder for abnormal conduct or student treatment policy violation.',
+                              })
+                            }
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                          >
+                            Suspend
                           </button>
                         )}
                         {inst.status !== 'rejected' && (
@@ -554,6 +594,8 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
               )}
             </div>
           )}
+
+          {tab === 'conduct' && <ConductGovernancePanel mode="founder" />}
 
           {tab === 'forms' && <FormBuilder />}
 
@@ -1075,7 +1117,12 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
 
           {tab === 'report_cards' && <ReportCardsCertificatesPanel role="founder" />}
 
-          {tab === 'audit' && <PrivacyAuditPanel user={user} />}
+          {tab === 'audit' && (
+            <div className="space-y-8">
+              <PrivacyPolicyContent />
+              <PrivacyAuditPanel user={user} />
+            </div>
+          )}
       </AdaptiveDashboardShell>
 
       {activeVideo && (

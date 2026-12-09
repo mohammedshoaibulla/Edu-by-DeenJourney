@@ -12,7 +12,9 @@ import {
   GraduationCap,
   IdCard,
   KeyRound,
+  Lock,
   Printer,
+  Receipt,
   Search,
   ShieldCheck,
   Sparkles,
@@ -25,6 +27,7 @@ import { apiFetch, fileToBase64, setSessionToken } from '../lib/api';
 import { BrandLogo } from './BrandLogo';
 import { AccountApprovalLetterStudio } from './edu/AccountApprovalLetterStudio';
 import { ApprovalTrackerSection } from './edu/ApprovalTrackerSection';
+import { PrivacyPolicyModal } from './edu/PrivacyPolicyView';
 import type { AuthUser, LoginApprovalRequest, UserRole } from '../types';
 
 type PortalTab = 'founder' | 'institute' | 'teacher' | 'student';
@@ -205,11 +208,18 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
   onAuthenticated,
   onBackHome,
 }) => {
-  const initialTab: PortalTab = initialPortal === 'parent' ? 'student' : initialPortal;
+  const toPortalTab = (role: UserRole): PortalTab =>
+    role === 'parent' ? 'student' : role === 'fee_admin' ? 'institute' : role;
+  const initialTab: PortalTab = toPortalTab(initialPortal);
   const [portal, setPortal] = useState<PortalTab>(initialTab);
   const [mode, setMode] = useState<'login' | 'register' | 'parent'>(
     initialPortal === 'parent' ? 'parent' : 'login'
   );
+  const [instituteLoginAs, setInstituteLoginAs] = useState<'institute' | 'fee_admin'>(
+    initialPortal === 'fee_admin' ? 'fee_admin' : 'institute'
+  );
+  const [acceptedPrivacyPolicy, setAcceptedPrivacyPolicy] = useState(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -256,9 +266,10 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
   const [inviteLoading, setInviteLoading] = useState(Boolean(inviteToken));
 
   useEffect(() => {
-    const nextTab: PortalTab = initialPortal === 'parent' ? 'student' : initialPortal;
+    const nextTab: PortalTab = toPortalTab(initialPortal);
     setPortal(nextTab);
     setMode(initialPortal === 'parent' ? 'parent' : 'login');
+    setInstituteLoginAs(initialPortal === 'fee_admin' ? 'fee_admin' : 'institute');
     setEmail('');
     setPassword('');
     setError('');
@@ -392,6 +403,13 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
     setPendingStatus(null);
     try {
       if (mode === 'register' && portal !== 'founder') {
+        if (!acceptedPrivacyPolicy) {
+          setError(
+            'You must read and accept the EDU by DeenJourney Privacy Policy & Governance Terms before registering.'
+          );
+          setLoading(false);
+          return;
+        }
         if (!idCardDataBase64 || !idCardFileName) {
           setError('Please upload your Institution ID Card to submit for login approval.');
           setLoading(false);
@@ -421,6 +439,7 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
             email: email.trim(),
             password,
             role: portal,
+            acceptedPrivacyPolicy: true,
             instituteName: instituteName.trim(),
             phone: phone.trim(),
             address: address.trim(),
@@ -464,7 +483,7 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
           body: JSON.stringify({
             email: email.trim(),
             password,
-            portalRole: portal,
+            portalRole: portal === 'institute' ? instituteLoginAs : portal,
           }),
         });
         setSessionToken(res.token);
@@ -624,9 +643,10 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
               compact
               initialTrackingId={pendingStatus?.approval?.trackingId || ''}
               onOpenRolePortal={(role) => {
-                const nextTab: PortalTab = role === 'parent' ? 'student' : role;
+                const nextTab: PortalTab = toPortalTab(role);
                 setPortal(nextTab);
                 setMode(role === 'parent' ? 'parent' : 'login');
+                setInstituteLoginAs(role === 'fee_admin' ? 'fee_admin' : 'institute');
                 setShowTrackerPanel(false);
               }}
             />
@@ -907,6 +927,56 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
               </form>
             ) : (
               <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                {/* Institute Admin vs Fee-Collector Sub-Admin Selector */}
+                {portal === 'institute' && mode === 'login' && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Institute Sign-In Type
+                    </p>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setInstituteLoginAs('institute')}
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                          instituteLoginAs === 'institute'
+                            ? 'border-slate-900 bg-slate-900 text-white dark:border-blue-600 dark:bg-blue-600'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        <Building2 className="h-3.5 w-3.5" />
+                        Institute Admin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInstituteLoginAs('fee_admin')}
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                          instituteLoginAs === 'fee_admin'
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        <Receipt className="h-3.5 w-3.5" />
+                        Fee Admin (Fees Only)
+                      </button>
+                    </div>
+                    {instituteLoginAs === 'fee_admin' && (
+                      <p className="mt-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                        Fee Admins are created by an approved Institute (up to 5 per institute) and can only collect student fees and issue receipts.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Strict Admin Approval Requirement Banner on Login */}
+                {mode === 'login' && portal !== 'founder' && (
+                  <div className="flex items-start gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200">
+                    <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span>
+                      Verified login &amp; Admin/Founder approval are strictly required before any Institution, Teacher, or Student can enter dashboards or classrooms.
+                    </span>
+                  </div>
+                )}
+
                 {/* Verification Workflow Notice on Registration */}
                 {mode === 'register' && portal !== 'founder' && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
@@ -1226,6 +1296,30 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
                   </div>
                 )}
 
+                {mode === 'register' && portal !== 'founder' && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-800/60">
+                    <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={acceptedPrivacyPolicy}
+                        onChange={(e) => setAcceptedPrivacyPolicy(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        I have read and accept the{' '}
+                        <button
+                          type="button"
+                          onClick={() => setShowPrivacyModal(true)}
+                          className="font-semibold text-blue-600 underline hover:text-blue-700 dark:text-blue-400"
+                        >
+                          EDU by DeenJourney Privacy Policy &amp; Conduct Governance Terms
+                        </button>
+                        , including mandatory Admin approval, conduct suspension rules, and parent report review alerts.
+                      </span>
+                    </label>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -1237,14 +1331,30 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
                     ? 'Initialize Founder Account & Sign In'
                     : mode === 'register'
                     ? `Submit ${meta.label} Registration for Approval`
+                    : portal === 'institute' && instituteLoginAs === 'fee_admin'
+                    ? 'Sign In to Fee Collector Portal'
                     : `Sign In to ${meta.label} Portal`}
                 </button>
               </form>
             )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <span>Protected by EDU by DeenJourney Governance</span>
+              <button
+                type="button"
+                onClick={() => setShowPrivacyModal(true)}
+                className="inline-flex items-center gap-1 font-semibold text-blue-600 hover:underline dark:text-blue-400"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Privacy Policy
+              </button>
+            </div>
           </>
         </div>
         )}
       </div>
+
+      <PrivacyPolicyModal open={showPrivacyModal} onClose={() => setShowPrivacyModal(false)} />
 
       {/* Printable Formal Account Approval Request Modal */}
       {showFormalDocModal && (

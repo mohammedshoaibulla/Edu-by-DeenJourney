@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import express from 'express';
 import crypto from 'crypto';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { Type, ThinkingLevel } from '@google/genai';
 import {
   db,
   createNotification,
@@ -16,18 +16,12 @@ import {
   sanitizeHttpUrl,
   type AuthedRequest,
 } from './auth';
-
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const SUPPORTS_THINKING_LEVEL = /^gemini-[34]/i.test(GEMINI_MODEL);
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+import { formatGeminiError, generateFreeContent, isGeminiConfigured } from './geminiClient';
+import {
+  filterDirectoryByRole,
+  filterFeeResponseByRole,
+  filterSensitiveDataByRole,
+} from './roleDataFilter';
 
 const suiteRouter = Router();
 const aiSuiteLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'suite_ai' });
@@ -92,7 +86,7 @@ function getAuthorizedStudentList(u: NonNullable<AuthedRequest['authUser']>) {
       .prepare("SELECT id, name, email, institute_id FROM users WHERE role = 'student' ORDER BY name ASC LIMIT 300")
       .all() as any[];
   }
-  if (u.role === 'institute' && u.instituteId) {
+  if ((u.role === 'institute' || u.role === 'fee_admin') && u.instituteId) {
     return db
       .prepare("SELECT id, name, email, institute_id FROM users WHERE role = 'student' AND institute_id = ? ORDER BY name ASC")
       .all(u.instituteId) as any[];
@@ -107,9 +101,9 @@ function getAuthorizedStudentList(u: NonNullable<AuthedRequest['authUser']>) {
       .prepare(
         `SELECT DISTINCT u.id, u.name, u.email, u.institute_id
          FROM users u
-         LEFT JOIN classroom_enrollments ce ON ce.student_uid = u.id
-         LEFT JOIN classrooms c ON c.id = ce.classroom_id
-         WHERE u.role = 'student' AND (c.owner_uid = ? OR c.owner_uid IS NULL)
+         INNER JOIN classroom_enrollments ce ON ce.student_uid = u.id
+         INNER JOIN classrooms c ON c.id = ce.classroom_id
+         WHERE u.role = 'student' AND c.owner_uid = ?
          ORDER BY u.name ASC LIMIT 200`
       )
       .all(u.uid) as any[];
@@ -117,18 +111,38 @@ function getAuthorizedStudentList(u: NonNullable<AuthedRequest['authUser']>) {
   const targetUid = getEffectiveStudentUid(u);
   if (!targetUid) return [];
   return db
-    .prepare('SELECT id, name, email, institute_id FROM users WHERE id = ?')
+    .prepare("SELECT id, name, email, institute_id FROM users WHERE id = ? AND role = 'student'")
     .all(targetUid) as any[];
 }
 
 function canAccessStudent(u: NonNullable<AuthedRequest['authUser']>, targetStudentUid: string): boolean {
+  const st: any = db
+    .prepare("SELECT id, institute_id FROM users WHERE id = ? AND role = 'student'")
+    .get(targetStudentUid);
+  if (!st) return false;
   if (u.role === 'founder') return true;
   if (u.role === 'student') return u.uid === targetStudentUid;
   if (u.role === 'parent') return u.studentUid === targetStudentUid;
-  const st: any = db.prepare('SELECT id, institute_id FROM users WHERE id = ?').get(targetStudentUid);
-  if (!st) return false;
-  if (u.instituteId && st.institute_id && u.instituteId !== st.institute_id) return false;
-  return u.role === 'institute' || u.role === 'teacher';
+  if (u.role === 'fee_admin') {
+    return Boolean(u.instituteId && st.institute_id && u.instituteId === st.institute_id);
+  }
+  if (u.role === 'institute') {
+    return Boolean(u.instituteId && st.institute_id && u.instituteId === st.institute_id);
+  }
+  if (u.role === 'teacher') {
+    if (u.instituteId) {
+      return Boolean(st.institute_id && u.instituteId === st.institute_id);
+    }
+    const enrolled = db
+      .prepare(
+        `SELECT 1 FROM classroom_enrollments ce
+         INNER JOIN classrooms c ON c.id = ce.classroom_id
+         WHERE ce.student_uid = ? AND c.owner_uid = ? LIMIT 1`
+      )
+      .get(targetStudentUid, u.uid);
+    return Boolean(enrolled);
+  }
+  return false;
 }
 
 // =========================================================================
@@ -142,6 +156,10 @@ suiteRouter.get('/directory', requireAuth, (req: AuthedRequest, res) => {
     email: s.email,
     instituteId: s.institute_id || null,
   }));
+
+  if (u.role === 'fee_admin') {
+    return res.json({ students, teachers: [], classrooms: [] });
+  }
 
   let classrooms: any[] = [];
   if (u.role === 'founder') {
@@ -182,78 +200,83 @@ suiteRouter.get('/directory', requireAuth, (req: AuthedRequest, res) => {
     teachers = [{ id: u.uid, name: u.name, email: u.email }];
   }
 
-  return res.json({
-    students,
-    teachers: teachers.map((t) => ({ uid: t.id, name: t.name, email: t.email })),
-    classrooms: classrooms.map((c) => ({
-      id: c.id,
-      title: c.title,
-      subject: c.subject,
-      roomCode: c.room_code,
-      ownerUid: c.owner_uid,
-      hostName: c.host_name,
-      meetUri: c.meet_uri || '',
-    })),
-  });
+  return res.json(
+    filterDirectoryByRole(u, {
+      students,
+      teachers: teachers.map((t) => ({ uid: t.id, name: t.name, email: t.email })),
+      classrooms: classrooms.map((c) => ({
+        id: c.id,
+        title: c.title,
+        subject: c.subject,
+        roomCode: c.room_code,
+        ownerUid: c.owner_uid,
+        hostName: c.host_name,
+        meetUri: c.meet_uri || '',
+      })),
+    })
+  );
 });
 
 // =========================================================================
 // 1. FEE MANAGEMENT, INVOICES & FOUNDER PROMO CODE CHECKOUT
 // =========================================================================
-suiteRouter.post('/fees/validate-promo', requireAuth, (req: AuthedRequest, res) => {
-  const { code, amount } = req.body || {};
-  const cleaned = String(code || '').trim().toUpperCase();
-  const baseAmount = Math.max(0, Number(amount) || 0);
-  if (!cleaned) {
-    return res.status(400).json({ error: 'Please enter a promo code.' });
-  }
+suiteRouter.post(
+  '/fees/validate-promo',
+  requireRole('founder', 'institute', 'fee_admin', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
+    const { code, amount } = req.body || {};
+    const cleaned = String(code || '').trim().toUpperCase();
+    const baseAmount = Math.max(0, Number(amount) || 0);
+    if (!cleaned) {
+      return res.status(400).json({ error: 'Please enter a promo code.' });
+    }
 
-  const offer = getPricingOfferConfig();
-  if (offer.offerEnabled && offer.offerCode && cleaned === offer.offerCode) {
-    const discountAmount = Math.round((baseAmount * offer.discountPercent) / 100);
+    const offer = getPricingOfferConfig();
+    if (offer.offerEnabled && offer.offerCode && cleaned === offer.offerCode) {
+      const discountAmount = Math.round((baseAmount * offer.discountPercent) / 100);
+      return res.json({
+        valid: true,
+        code: offer.offerCode,
+        discountPercent: offer.discountPercent,
+        discountAmount,
+        finalAmount: Math.max(0, baseAmount - discountAmount),
+        message: `${offer.offerCode} applied (${offer.discountPercent}% off — ${offer.offerBannerText || 'Founder Offer'})`,
+      });
+    }
+
     return res.json({
-      valid: true,
-      code: offer.offerCode,
-      discountPercent: offer.discountPercent,
-      discountAmount,
-      finalAmount: Math.max(0, baseAmount - discountAmount),
-      message: `${offer.offerCode} applied (${offer.discountPercent}% off — ${offer.offerBannerText || 'Founder Offer'})`,
+      valid: false,
+      code: cleaned,
+      discountPercent: 0,
+      discountAmount: 0,
+      finalAmount: baseAmount,
+      message: offer.offerEnabled && offer.offerCode
+        ? `Invalid code. Active platform offer code is managed by Founder Pricing.`
+        : 'No active promo offer code is currently enabled.',
     });
   }
+);
 
-  return res.json({
-    valid: false,
-    code: cleaned,
-    discountPercent: 0,
-    discountAmount: 0,
-    finalAmount: baseAmount,
-    message: offer.offerEnabled && offer.offerCode
-      ? `Invalid code. Active platform offer code is managed by Founder Pricing.`
-      : 'No active promo offer code is currently enabled.',
-  });
-});
-
-suiteRouter.get('/fees', requireAuth, (req: AuthedRequest, res) => {
-  const u = req.authUser!;
-  let rows: any[] = [];
-  if (u.role === 'founder') {
-    rows = db.prepare('SELECT * FROM fee_invoices ORDER BY created_at DESC LIMIT 300').all() as any[];
-  } else if (u.role === 'institute' && u.instituteId) {
-    rows = db
-      .prepare('SELECT * FROM fee_invoices WHERE institute_id = ? ORDER BY created_at DESC LIMIT 200')
-      .all(u.instituteId) as any[];
-  } else if (u.role === 'teacher') {
-    rows = db
-      .prepare('SELECT * FROM fee_invoices WHERE created_by = ? OR (institute_id IS NOT NULL AND institute_id = ?) ORDER BY created_at DESC LIMIT 200')
-      .all(u.uid, u.instituteId || '') as any[];
-  } else {
-    const stUid = getEffectiveStudentUid(u);
-    if (stUid) {
+suiteRouter.get(
+  '/fees',
+  requireRole('founder', 'institute', 'fee_admin', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    let rows: any[] = [];
+    if (u.role === 'founder') {
+      rows = db.prepare('SELECT * FROM fee_invoices ORDER BY created_at DESC LIMIT 300').all() as any[];
+    } else if ((u.role === 'institute' || u.role === 'fee_admin') && u.instituteId) {
       rows = db
-        .prepare('SELECT * FROM fee_invoices WHERE student_uid = ? ORDER BY created_at DESC LIMIT 100')
-        .all(stUid) as any[];
+        .prepare('SELECT * FROM fee_invoices WHERE institute_id = ? ORDER BY created_at DESC LIMIT 200')
+        .all(u.instituteId) as any[];
+    } else if (u.role === 'student' || u.role === 'parent') {
+      const stUid = getEffectiveStudentUid(u);
+      if (stUid) {
+        rows = db
+          .prepare('SELECT * FROM fee_invoices WHERE student_uid = ? ORDER BY created_at DESC LIMIT 100')
+          .all(stUid) as any[];
+      }
     }
-  }
 
   const invoices = rows.map((r) => ({
     id: r.id,
@@ -277,37 +300,19 @@ suiteRouter.get('/fees', requireAuth, (req: AuthedRequest, res) => {
     paidAt: r.paid_at ? Number(r.paid_at) : null,
   }));
 
-  const summary = invoices.reduce(
-    (acc, inv) => {
-      acc.totalBilled += inv.finalAmount;
-      acc.totalCollected += inv.paidAmount;
-      acc.totalDiscount += inv.discount;
-      if (inv.status === 'paid') acc.paidCount += 1;
-      else acc.pendingCount += 1;
-      return acc;
-    },
-    { totalBilled: 0, totalCollected: 0, totalDiscount: 0, paidCount: 0, pendingCount: 0 }
-  );
-
   const activeOffer = getPricingOfferConfig();
+  const offerDto = activeOffer.offerEnabled
+    ? {
+        code: activeOffer.offerCode,
+        bannerText: activeOffer.offerBannerText,
+        discountPercent: activeOffer.discountPercent,
+      }
+    : null;
 
-  return res.json({
-    invoices,
-    summary: {
-      ...summary,
-      totalPending: Math.max(0, summary.totalBilled - summary.totalCollected),
-    },
-    activeOffer: activeOffer.offerEnabled
-      ? {
-          code: activeOffer.offerCode,
-          bannerText: activeOffer.offerBannerText,
-          discountPercent: activeOffer.discountPercent,
-        }
-      : null,
-  });
+  return res.json(filterFeeResponseByRole(u, invoices, offerDto));
 });
 
-suiteRouter.post('/fees', requireRole('founder', 'institute', 'teacher'), (req: AuthedRequest, res) => {
+suiteRouter.post('/fees', requireRole('founder', 'institute', 'fee_admin'), (req: AuthedRequest, res) => {
   const u = req.authUser!;
   const {
     studentUid = '',
@@ -397,23 +402,26 @@ suiteRouter.post('/fees', requireRole('founder', 'institute', 'teacher'), (req: 
   return res.status(201).json({ ok: true, id, finalAmount, discountAmount, appliedPromo });
 });
 
-suiteRouter.patch('/fees/:id/pay', requireAuth, (req: AuthedRequest, res) => {
-  const u = req.authUser!;
-  const id = String(req.params.id);
-  const row: any = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(id);
-  if (!row) return res.status(404).json({ error: 'Invoice not found.' });
+suiteRouter.patch(
+  '/fees/:id/pay',
+  requireRole('founder', 'institute', 'fee_admin', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    const id = String(req.params.id);
+    const row: any = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(id);
+    if (!row) return res.status(404).json({ error: 'Invoice not found.' });
 
-  // Staff in same institute or founder can record payment; linked student/parent can also apply promo & record payment
-  const stUid = getEffectiveStudentUid(u);
-  const isOwnerStudent = Boolean(stUid && row.student_uid === stUid);
-  const isAuthorizedStaff =
-    u.role === 'founder' ||
-    ((u.role === 'institute' || u.role === 'teacher') &&
-      (!u.instituteId || !row.institute_id || u.instituteId === row.institute_id));
+    // Founder or same-institute Admin/Fee Admin can record payment; linked student/parent can pay their own invoice. Teachers have zero fee access.
+    const stUid = getEffectiveStudentUid(u);
+    const isOwnerStudent = Boolean(stUid && row.student_uid === stUid);
+    const isAuthorizedStaff =
+      u.role === 'founder' ||
+      ((u.role === 'fee_admin' || u.role === 'institute') &&
+        Boolean(u.instituteId && row.institute_id && u.instituteId === row.institute_id));
 
-  if (!isAuthorizedStaff && !isOwnerStudent) {
-    return res.status(403).json({ error: 'Not authorized to update this invoice.' });
-  }
+    if (!isAuthorizedStaff && !isOwnerStudent) {
+      return res.status(403).json({ error: 'Not authorized to update this invoice.' });
+    }
 
   let finalCents = Number(row.final_amount_cents || 0);
   let discountCents = Number(row.discount_cents || 0);
@@ -460,12 +468,12 @@ suiteRouter.patch('/fees/:id/pay', requireAuth, (req: AuthedRequest, res) => {
   return res.json({ ok: true, status, receiptNo, paidAmount: Math.round(newPaidCents / 100) });
 });
 
-suiteRouter.delete('/fees/:id', requireRole('founder', 'institute', 'teacher'), (req: AuthedRequest, res) => {
+suiteRouter.delete('/fees/:id', requireRole('founder', 'institute'), (req: AuthedRequest, res) => {
   const u = req.authUser!;
   const id = String(req.params.id);
   const row: any = db.prepare('SELECT * FROM fee_invoices WHERE id = ?').get(id);
   if (!row) return res.status(404).json({ error: 'Invoice not found.' });
-  if (u.role !== 'founder' && u.instituteId && row.institute_id && u.instituteId !== row.institute_id) {
+  if (u.role === 'institute' && (!u.instituteId || row.institute_id !== u.instituteId)) {
     return res.status(403).json({ error: 'Outside your institute scope.' });
   }
   db.prepare('DELETE FROM fee_invoices WHERE id = ?').run(id);
@@ -475,7 +483,10 @@ suiteRouter.delete('/fees/:id', requireRole('founder', 'institute', 'teacher'), 
 // =========================================================================
 // 2. SMART TIMETABLE & CLASS REMINDER BELL (with Teacher Clash Detection)
 // =========================================================================
-suiteRouter.get('/timetable', requireAuth, (req: AuthedRequest, res) => {
+suiteRouter.get(
+  '/timetable',
+  requireRole('founder', 'institute', 'teacher', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
   const u = req.authUser!;
   let rows: any[] = [];
   if (u.role === 'founder') {
@@ -615,7 +626,7 @@ suiteRouter.delete('/timetable/:id', requireRole('founder', 'institute', 'teache
   if (u.role === 'teacher' && row.teacher_uid !== u.uid) {
     return res.status(403).json({ error: 'You can only remove your own timetable slots.' });
   }
-  if (u.role === 'institute' && u.instituteId && row.institute_id && u.instituteId !== row.institute_id) {
+  if (u.role === 'institute' && (!u.instituteId || row.institute_id !== u.instituteId)) {
     return res.status(403).json({ error: 'Slot is outside your institute.' });
   }
   db.prepare('DELETE FROM timetable_slots WHERE id = ?').run(id);
@@ -625,7 +636,10 @@ suiteRouter.delete('/timetable/:id', requireRole('founder', 'institute', 'teache
 // =========================================================================
 // 3. AI HANDWRITTEN ANSWER SHEET & OMR GRADER (Multimodal Gemini)
 // =========================================================================
-suiteRouter.get('/graded-sheets', requireAuth, (req: AuthedRequest, res) => {
+suiteRouter.get(
+  '/graded-sheets',
+  requireRole('founder', 'institute', 'teacher', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
   const u = req.authUser!;
   let rows: any[] = [];
   if (u.role === 'founder') {
@@ -675,7 +689,7 @@ suiteRouter.post(
   aiSuiteLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
+      if (!isGeminiConfigured()) {
         return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       }
       const {
@@ -709,8 +723,7 @@ suiteRouter.post(
 5. Remember the teacher will review and edit your suggested marks before publishing.`,
       ].join('\n\n');
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: {
           parts: [
             { inlineData: { mimeType: safeMime, data: cleanedImg } },
@@ -718,7 +731,7 @@ suiteRouter.post(
           ],
         },
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -759,7 +772,7 @@ suiteRouter.post(
         suggestedTotal: Math.round(suggestedTotal * 10) / 10,
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'AI answer sheet analysis failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'AI answer sheet analysis failed.') });
     }
   }
 );
@@ -844,6 +857,9 @@ suiteRouter.patch('/graded-sheets/:id/publish', requireRole('teacher', 'institut
   if (u.role === 'teacher' && row.teacher_uid !== u.uid) {
     return res.status(403).json({ error: 'Only the grading teacher can publish this sheet.' });
   }
+  if (u.role === 'institute' && (!u.instituteId || row.institute_id !== u.instituteId)) {
+    return res.status(403).json({ error: 'Graded sheet is outside your institute scope.' });
+  }
   db.prepare("UPDATE graded_sheets SET status = 'published' WHERE id = ?").run(id);
   if (row.student_uid) {
     createNotification(
@@ -859,7 +875,10 @@ suiteRouter.patch('/graded-sheets/:id/publish', requireRole('teacher', 'institut
 // =========================================================================
 // 4. AUTOMATED REPORT CARDS & COMPLETION CERTIFICATES
 // =========================================================================
-suiteRouter.get('/report-card/:studentUid', requireAuth, (req: AuthedRequest, res) => {
+suiteRouter.get(
+  '/report-card/:studentUid',
+  requireRole('founder', 'institute', 'teacher', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
   const u = req.authUser!;
   const targetUid = String(req.params.studentUid || '').trim();
   if (!targetUid || !canAccessStudent(u, targetUid)) {
@@ -987,7 +1006,7 @@ suiteRouter.get('/report-card/:studentUid', requireAuth, (req: AuthedRequest, re
   return res.json({
     generatedAt: Date.now(),
     institute: {
-      name: institute?.name || 'Deskboard Academy',
+      name: institute?.name || 'EDU by DeenJourney Academy',
       address: institute?.address || '',
       phone: institute?.phone || '',
     },
@@ -1021,7 +1040,10 @@ suiteRouter.get('/report-card/:studentUid', requireAuth, (req: AuthedRequest, re
   });
 });
 
-suiteRouter.get('/certificates', requireAuth, (req: AuthedRequest, res) => {
+suiteRouter.get(
+  '/certificates',
+  requireRole('founder', 'institute', 'teacher', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
   const u = req.authUser!;
   let rows: any[] = [];
   if (u.role === 'founder') {
@@ -1130,7 +1152,7 @@ suiteRouter.post(
   aiSuiteLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
+      if (!isGeminiConfigured()) {
         return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       }
       const { transcript = '', mode = 'bullets', subject = '' } = req.body || {};
@@ -1157,11 +1179,10 @@ suiteRouter.post(
         .filter(Boolean)
         .join('\n\n');
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: prompt,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1209,7 +1230,7 @@ suiteRouter.post(
         edges: Array.isArray(parsed.edges) ? parsed.edges : [],
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Voice-to-whiteboard conversion failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Voice-to-whiteboard conversion failed.') });
     }
   }
 );
@@ -1217,19 +1238,24 @@ suiteRouter.post(
 // =========================================================================
 // 6. WHATSAPP / EMAIL INSTANT PARENT ALERTS & AI WEEKLY DIGEST
 // =========================================================================
-suiteRouter.get('/parent-alerts', requireAuth, (req: AuthedRequest, res) => {
-  const u = req.authUser!;
-  let rows: any[] = [];
-  if (u.role === 'founder') {
-    rows = db.prepare('SELECT * FROM parent_alerts ORDER BY created_at DESC LIMIT 200').all() as any[];
-  } else if (u.role === 'institute' && u.instituteId) {
-    rows = db
-      .prepare('SELECT * FROM parent_alerts WHERE institute_id = ? ORDER BY created_at DESC LIMIT 200')
-      .all(u.instituteId) as any[];
-  } else if (u.role === 'teacher') {
-    rows = db
-      .prepare('SELECT * FROM parent_alerts WHERE teacher_uid = ? ORDER BY created_at DESC LIMIT 200')
-      .all(u.uid) as any[];
+suiteRouter.get(
+  '/parent-alerts',
+  requireRole('founder', 'institute', 'teacher', 'student', 'parent'),
+  (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    let rows: any[] = [];
+    if (u.role === 'founder') {
+      rows = db.prepare('SELECT * FROM parent_alerts ORDER BY created_at DESC LIMIT 200').all() as any[];
+    } else if (u.role === 'institute' && u.instituteId) {
+      rows = db
+        .prepare('SELECT * FROM parent_alerts WHERE institute_id = ? ORDER BY created_at DESC LIMIT 200')
+        .all(u.instituteId) as any[];
+    } else if (u.role === 'teacher') {
+      rows = db
+        .prepare(
+          "SELECT * FROM parent_alerts WHERE teacher_uid = ? AND alert_type != 'fee_due' ORDER BY created_at DESC LIMIT 200"
+        )
+        .all(u.uid) as any[];
   } else {
     const stUid = getEffectiveStudentUid(u);
     if (stUid) {
@@ -1239,20 +1265,22 @@ suiteRouter.get('/parent-alerts', requireAuth, (req: AuthedRequest, res) => {
     }
   }
 
-  return res.json({
-    alerts: rows.map((r) => ({
-      id: r.id,
-      studentUid: r.student_uid,
-      studentName: r.student_name,
-      teacherUid: r.teacher_uid,
-      teacherName: r.teacher_name,
-      alertType: r.alert_type,
-      title: r.title,
-      message: r.message,
-      whatsappText: r.whatsapp_text,
-      createdAt: Number(r.created_at),
-    })),
-  });
+  return res.json(
+    filterSensitiveDataByRole(u, {
+      alerts: rows.map((r) => ({
+        id: r.id,
+        studentUid: r.student_uid,
+        studentName: r.student_name,
+        teacherUid: r.teacher_uid,
+        teacherName: r.teacher_name,
+        alertType: r.alert_type,
+        title: r.title,
+        message: r.message,
+        whatsappText: r.whatsapp_text,
+        createdAt: Number(r.created_at),
+      })),
+    })
+  );
 });
 
 suiteRouter.post(
@@ -1293,9 +1321,16 @@ suiteRouter.post(
         )
         .all(student.id);
 
-      const unpaidFees: any[] = db
-        .prepare("SELECT title, final_amount_cents, paid_amount_cents, currency, due_date FROM fee_invoices WHERE student_uid = ? AND status != 'paid' LIMIT 5")
-        .all(student.id);
+      // Fee details are strictly private and NEVER exposed to teachers
+      const canSeeFees = u.role === 'founder' || u.role === 'institute';
+      if (!canSeeFees && String(alertType) === 'fee_due') {
+        return res.status(403).json({ error: 'Fee alerts can only be drafted by Institution Admins or Founder.' });
+      }
+      const unpaidFees: any[] = canSeeFees
+        ? (db
+            .prepare("SELECT title, final_amount_cents, paid_amount_cents, currency, due_date FROM fee_invoices WHERE student_uid = ? AND status != 'paid' LIMIT 5")
+            .all(student.id) as any[])
+        : [];
 
       const facts = [
         `Student: ${student.name}`,
@@ -1307,25 +1342,26 @@ suiteRouter.post(
         sheetRows.length > 0
           ? `Recent Graded Tests: ${sheetRows.map((s) => `${s.exam_title} (${s.subject}): ${s.awarded_marks}/${s.total_marks}`).join('; ')}`
           : 'Recent Graded Tests: None published yet',
-        unpaidFees.length > 0
-          ? `Pending Fees: ${unpaidFees.map((f) => `${f.title} (${f.currency} ${Math.round((Number(f.final_amount_cents) - Number(f.paid_amount_cents)) / 100)}${f.due_date ? `, due ${f.due_date}` : ''})`).join('; ')}`
-          : 'Pending Fees: All clear',
+        canSeeFees
+          ? unpaidFees.length > 0
+            ? `Pending Fees: ${unpaidFees.map((f) => `${f.title} (${f.currency} ${Math.round((Number(f.final_amount_cents) - Number(f.paid_amount_cents)) / 100)}${f.due_date ? `, due ${f.due_date}` : ''})`).join('; ')}`
+            : 'Pending Fees: All clear'
+          : '',
         teacherNote ? `Teacher Additional Remark: ${String(teacherNote).slice(0, 400)}` : '',
       ]
         .filter(Boolean)
         .join('\n');
 
-      if (!process.env.GEMINI_API_KEY) {
-        const fallbackTitle = `Deskboard Update for ${student.name}`;
-        const fallbackBody = `Hello Parent,\n\nHere is the latest update for ${student.name}:\n${facts}\n\nRegards,\n${u.name} (Deskboard)`;
+      if (!isGeminiConfigured()) {
+        const fallbackTitle = `EDU by DeenJourney Update for ${student.name}`;
+        const fallbackBody = `Hello Parent,\n\nHere is the latest update for ${student.name}:\n${facts}\n\nRegards,\n${u.name} (EDU by DeenJourney)`;
         return res.json({ title: fallbackTitle, message: fallbackBody, whatsappText: fallbackBody });
       }
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Write a respectful, warm, factual parent communication based ONLY on these real student records (never invent marks or attendance):\n\n${facts}\n\nProvide:\n1. title: short subject line\n2. message: clean email/portal parent report (5-8 lines)\n3. whatsappText: concise WhatsApp-friendly formatted version with *bold* labels and clear bullet points signed by ${u.name}.`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1348,7 +1384,7 @@ suiteRouter.post(
         whatsappText: parsed.whatsappText || parsed.message || facts,
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Failed to generate parent digest.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Failed to generate parent digest.') });
     }
   }
 );
@@ -1366,14 +1402,23 @@ suiteRouter.post('/parent-alerts', requireRole('teacher', 'institute', 'founder'
   if (!studentUid || !canAccessStudent(u, String(studentUid))) {
     return res.status(403).json({ error: 'Authorized student is required.' });
   }
+  if (u.role === 'teacher' && String(alertType) === 'fee_due') {
+    return res.status(403).json({ error: 'Fee due alerts can only be sent by Institution Admins or Founder.' });
+  }
   if (!String(title).trim() || !String(message).trim()) {
     return res.status(400).json({ error: 'Alert title and message are required.' });
   }
 
-  const student: any = db.prepare('SELECT id, name, institute_id FROM users WHERE id = ?').get(String(studentUid));
+  const student: any = db
+    .prepare("SELECT id, name, institute_id FROM users WHERE id = ? AND role = 'student'")
+    .get(String(studentUid));
   if (!student) return res.status(404).json({ error: 'Student not found.' });
 
-  const allowedTypes = new Set(['weekly_digest', 'absence', 'homework', 'marks', 'fee_due']);
+  const allowedTypes = new Set(
+    u.role === 'teacher'
+      ? ['weekly_digest', 'absence', 'homework', 'marks']
+      : ['weekly_digest', 'absence', 'homework', 'marks', 'fee_due']
+  );
   const safeType = allowedTypes.has(String(alertType)) ? String(alertType) : 'weekly_digest';
   const id = `pal_${crypto.randomBytes(6).toString('hex')}`;
   const now = Date.now();

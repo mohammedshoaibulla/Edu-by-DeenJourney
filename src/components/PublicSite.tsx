@@ -19,6 +19,7 @@ import {
   Home,
   LayoutDashboard,
   Loader2,
+  Lock,
   LogOut,
   Mail,
   Menu,
@@ -26,6 +27,7 @@ import {
   Moon,
   PenTool,
   Presentation,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -43,6 +45,7 @@ import { AdvancedWhiteboard } from './AdvancedWhiteboard';
 import { PptExplainerStudio } from './edu/PptExplainerStudio';
 import { VirtualScienceLab } from './edu/VirtualScienceLab';
 import { ApprovalTrackerSection } from './edu/ApprovalTrackerSection';
+import { PrivacyPolicyContent } from './edu/PrivacyPolicyView';
 import { DeviceModeQuickSwitcher } from './edu/AppSettingsModal';
 import { BrandLogo, BRAND_NAME } from './BrandLogo';
 import { apiFetch } from '../lib/api';
@@ -72,6 +75,7 @@ type PublicView =
   | 'science_lab'
   | 'features'
   | 'pricing'
+  | 'privacy'
   | 'founder'
   | 'contact';
 
@@ -97,6 +101,7 @@ const VALID_PUBLIC_VIEWS = new Set<PublicView>([
   'science_lab',
   'features',
   'pricing',
+  'privacy',
   'founder',
   'contact',
 ]);
@@ -240,7 +245,8 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
     }
   }, [initialView]);
 
-  useEffect(() => {
+  const loadPublicDashboard = () => {
+    setStatsLoading(true);
     Promise.all([
       apiFetch<{
         stats: PlatformStats;
@@ -263,9 +269,14 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
       })
       .catch(() => {})
       .finally(() => setStatsLoading(false));
+  };
+
+  useEffect(() => {
+    loadPublicDashboard();
   }, []);
 
   useEffect(() => {
+    if (activeView === 'home') loadPublicDashboard();
     if (activeView === 'pricing') loadPricing();
   }, [activeView]);
 
@@ -346,9 +357,94 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
     { id: 'science_lab', label: 'Virtual Science Lab', icon: FlaskConical },
     { id: 'features', label: 'Platform Features', icon: Sparkles },
     { id: 'pricing', label: 'Pricing Plans', icon: CreditCard },
+    { id: 'privacy', label: 'Privacy Policy & Rules', icon: ShieldCheck },
     { id: 'founder', label: 'About Developer & Founder', icon: User },
     { id: 'contact', label: 'Contact', icon: Mail },
   ];
+
+  const renderLoginApprovalGate = (featureTitle: string) => {
+    const isFeeAdminBlocked = currentUser?.role === 'fee_admin';
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400">
+            <Lock className="h-6 w-6" />
+          </div>
+          <h1 className="mt-4 font-display text-2xl font-bold text-slate-900 dark:text-white">
+            {isFeeAdminBlocked
+              ? 'Fee Collector Access Restricted'
+              : `Login & Admin Approval Required for ${featureTitle}`}
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            {isFeeAdminBlocked
+              ? 'Your account is an Institute Fee Admin with access strictly limited to student fee collection and receipts.'
+              : 'On EDU by DeenJourney, no Institution, Teacher, or Student can access online classrooms, whiteboards, or labs without an approved login verified by Institution Admin and Founder.'}
+          </p>
+
+          {isFeeAdminBlocked ? (
+            <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+              {onReturnToDashboard && (
+                <button
+                  type="button"
+                  onClick={onReturnToDashboard}
+                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600"
+                >
+                  <LayoutDashboard className="h-4 w-4" />
+                  Return to Fee Collector Dashboard
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mt-6 space-y-3">
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => onOpenPortal('institute')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <Building2 className="h-4 w-4 text-blue-600" />
+                  Institute Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPortal('teacher')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <Users className="h-4 w-4 text-emerald-600" />
+                  Teacher Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPortal('student')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <GraduationCap className="h-4 w-4 text-indigo-600" />
+                  Student Login
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => switchView('track_approval')}
+                  className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Track Pending Approval Status
+                </button>
+                <span className="text-slate-300 dark:text-slate-700">•</span>
+                <button
+                  type="button"
+                  onClick={() => switchView('privacy')}
+                  className="font-semibold text-slate-600 hover:underline dark:text-slate-300"
+                >
+                  Read Privacy Policy &amp; Governance Rules
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+    );
+  };
 
   const {
     selectedMode,
@@ -788,13 +884,24 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
          ===================================================================== */}
       {activeView === 'home' && (
         <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-          <div className="mb-6">
-            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-              Platform Dashboard
-            </h1>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Live overview of institutions, faculty, students, and classroom activity on EDU by DeenJourney.
-            </p>
+          <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+                Platform Dashboard
+              </h1>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Live overview of institutions, faculty, students, and classroom activity on EDU by DeenJourney.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadPublicDashboard}
+              disabled={statsLoading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${statsLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
           </div>
 
           {/* Primary KPI Cards */}
@@ -1152,12 +1259,23 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
             );
           })()}
 
-          <p className="mt-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            EDU by DeenJourney — Founded & Developed by{' '}
-            <span className="font-semibold text-slate-700 dark:text-slate-200">
-              Mohammed Suhaib Ulla
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-center text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              EDU by DeenJourney — Founded &amp; Developed by{' '}
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Mohammed Suhaib Ulla
+              </span>
             </span>
-          </p>
+            <span className="text-slate-300 dark:text-slate-700">•</span>
+            <button
+              type="button"
+              onClick={() => switchView('privacy')}
+              className="inline-flex items-center gap-1 font-semibold text-blue-600 hover:underline dark:text-blue-400"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Privacy Policy &amp; Conduct Rules
+            </button>
+          </div>
         </main>
       )}
 
@@ -1171,9 +1289,12 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
       )}
 
       {/* =====================================================================
-          VIEW 2: ONLINE CLASSES & GOOGLE MEET HUB
+          VIEW 2: ONLINE CLASSES & GOOGLE MEET HUB (LOGIN & APPROVAL GATED)
          ===================================================================== */}
-      {activeView === 'online_class' && (
+      {activeView === 'online_class' &&
+        (!currentUser || currentUser.role === 'fee_admin' ? (
+          renderLoginApprovalGate('Online Classes')
+        ) : (
         <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -1181,7 +1302,7 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
                 Online Classes & Google Meet
               </h1>
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Start a live Google Meet video call immediately, share the link with students, and teach on Deskboard’s Advanced Smart Whiteboard.
+                Start a live Google Meet video call immediately, share the link with students, and teach on EDU by DeenJourney’s Advanced Smart Whiteboard.
               </p>
             </div>
             <button
@@ -1206,7 +1327,7 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
                     Start an Instant Google Meet Class
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                    Generate a real Google Meet room link using your Google account. Open Google Meet in its tab for live video & audio, and teach simultaneously on Deskboard’s Smart Whiteboard.
+                    Generate a real Google Meet room link using your Google account. Open Google Meet in its tab for live video & audio, and teach simultaneously on EDU by DeenJourney’s Smart Whiteboard.
                   </p>
                 </div>
               </div>
@@ -1417,30 +1538,49 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
             )}
           </div>
         </main>
-      )}
+        ))}
 
       {/* =====================================================================
-          VIEW 3: FULL ADVANCED SMART WHITEBOARD STUDIO
+          VIEW 3: FULL ADVANCED SMART WHITEBOARD STUDIO (LOGIN & APPROVAL GATED)
          ===================================================================== */}
-      {activeView === 'whiteboard' && (
-        <AdvancedWhiteboard
-          initialMeetUri={instantMeetUri}
-          onMeetCreated={setInstantMeetUri}
-        />
-      )}
+      {activeView === 'whiteboard' &&
+        (!currentUser || currentUser.role === 'fee_admin' ? (
+          renderLoginApprovalGate('Advanced Smart Whiteboard')
+        ) : (
+          <AdvancedWhiteboard
+            initialMeetUri={instantMeetUri}
+            onMeetCreated={setInstantMeetUri}
+            onExit={() => switchView('home')}
+          />
+        ))}
 
       {/* =====================================================================
-          VIEW 3B: EXPLAIN PPT STUDIO (LOCAL UPLOAD + ALL WHITEBOARD TOOLS)
+          VIEW 3B: EXPLAIN PPT STUDIO (LOGIN & APPROVAL GATED)
          ===================================================================== */}
-      {activeView === 'explain_ppt' && (
-        <div className="p-2 sm:p-4">
-          <PptExplainerStudio onBack={() => switchView('home')} />
-        </div>
-      )}
+      {activeView === 'explain_ppt' &&
+        (!currentUser || currentUser.role === 'fee_admin' ? (
+          renderLoginApprovalGate('Explain PPT & PDF Studio')
+        ) : (
+          <div className="p-2 sm:p-4">
+            <PptExplainerStudio onBack={() => switchView('home')} />
+          </div>
+        ))}
 
-      {activeView === 'science_lab' && (
-        <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-          <VirtualScienceLab />
+      {activeView === 'science_lab' &&
+        (!currentUser || currentUser.role === 'fee_admin' ? (
+          renderLoginApprovalGate('Virtual Science Lab')
+        ) : (
+          <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+            <VirtualScienceLab />
+          </main>
+        ))}
+
+      {/* =====================================================================
+          VIEW 3C: PRIVACY POLICY & CONDUCT GOVERNANCE
+         ===================================================================== */}
+      {activeView === 'privacy' && (
+        <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+          <PrivacyPolicyContent onBack={() => switchView('home')} />
         </main>
       )}
 
@@ -1468,7 +1608,7 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
               },
               {
                 title: 'Google Meet & Lesson Recordings',
-                body: 'Creates and stores real Google Meet room links per class and records whiteboard + microphone narration to Google Drive or Deskboard Cloud Archive.',
+                body: 'Creates and stores real Google Meet room links per class and records whiteboard + microphone narration to Google Drive or EDU by DeenJourney Cloud Archive.',
               },
               {
                 title: 'Homework, Attendance & Parent Reports',

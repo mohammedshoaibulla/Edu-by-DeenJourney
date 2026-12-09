@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FilePlus2,
   FlaskConical,
+  FolderOpen,
   Grid,
   Hand,
   Highlighter,
@@ -60,7 +61,9 @@ import { TimeMachineModal } from './edu/TimeMachineModal';
 import { DrawToAnimationModal } from './edu/DrawToAnimationModal';
 import { VoiceToBoardButton } from './edu/VoiceToBoardButton';
 import { VirtualScienceLab } from './edu/VirtualScienceLab';
+import { ClassroomResourcesPanel } from './edu/ClassroomResourcesPanel';
 import { apiFetch, downloadCsvFile, fileToBase64, getSessionToken } from '../lib/api';
+import { useEscapeKey } from '../lib/keyboardShortcuts';
 import { getAccessToken, googleSignIn } from '../lib/firebase';
 import { createGoogleMeetSpace, uploadRecordingToDrive } from '../lib/googleWorkspace';
 import { sampleGraphFunction } from '../utils/mathParser';
@@ -192,11 +195,27 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
   const [chatFileName, setChatFileName] = useState('');
   const [chatFileType, setChatFileType] = useState('');
 
-  // Right Rail Tabs: AI Solver/Assistant, Chat, Attendance
+  // Right Rail Tabs: AI Solver/Assistant, Learning Resources, Chat, Attendance
   const [railOpen, setRailOpen] = useState(true);
-  const [railTab, setRailTab] = useState<'ai' | 'chat' | 'attendance'>('ai');
+  const [railTab, setRailTab] = useState<'ai' | 'resources' | 'chat' | 'attendance'>('ai');
+  const [resourceCount, setResourceCount] = useState(0);
+  const [resourceRefreshSignal, setResourceRefreshSignal] = useState(0);
   const [aiSubTab, setAiSubTab] = useState<'solver' | 'assistant'>('solver');
   const [showScienceLab, setShowScienceLab] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ resources: { id: string }[] }>(
+      `/api/classrooms/${encodeURIComponent(classroom.id)}/resources`
+    )
+      .then((res) => {
+        if (!cancelled) setResourceCount((res.resources || []).length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [classroom.id, resourceRefreshSignal]);
 
   // AI Math Solver & Follow-ups
   const [aiSolving, setAiSolving] = useState(false);
@@ -236,6 +255,13 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
   const [toast, setToast] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEscapeKey(showBoardMenu, () => setShowBoardMenu(false));
+  useEscapeKey(showShapesMenu, () => setShowShapesMenu(false));
+  useEscapeKey(showMathDrawer, () => setShowMathDrawer(false));
+  useEscapeKey(showMeetPopover, () => setShowMeetPopover(false));
+  useEscapeKey(showScienceLab, () => setShowScienceLab(false));
+  useEscapeKey(Boolean(hwDraft), () => setHwDraft(null));
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -411,7 +437,7 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
               uid: msg.uid,
               name: msg.name,
               email: '',
-              role: 'student',
+              role: msg.role || 'student',
               color: msg.color,
               joinedAt: Date.now(),
               cursor: { x: msg.x, y: msg.y },
@@ -446,6 +472,13 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
 
         case 'chat:deleted':
           setMessages((prev) => prev.filter((m) => m.id !== msg.messageId));
+          break;
+
+        case 'resources:updated':
+          setResourceRefreshSignal((n) => n + 1);
+          if (msg.resource?.title) {
+            showToast(`New learning resource shared: ${msg.resource.title}`);
+          }
           break;
 
         case 'permission:denied':
@@ -1079,7 +1112,7 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
         showToast(
           driveFileId
             ? 'Session saved to Google Drive & Classroom Library!'
-            : 'Session archived to Deskboard Recordings Library.'
+            : 'Session archived to EDU by DeenJourney Recordings Library.'
         );
       } catch (err: any) {
         showToast(err?.message || 'Recording save failed.');
@@ -1137,10 +1170,11 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
           <button
             type="button"
             onClick={onExit}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-            title="Exit Studio"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            title="Exit Classroom Studio"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Exit</span>
           </button>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold">{classroom.title}</h1>
@@ -1259,111 +1293,163 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
             </button>
 
             {showBoardMenu && (
-              <div className="absolute right-0 z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                <p className="text-xs font-semibold text-slate-500">Board Surface</p>
-                <div className="mt-2 grid grid-cols-2 gap-1.5">
-                  {SURFACES.map((s) => (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setShowBoardMenu(false)}
+                  aria-hidden="true"
+                />
+                <div className="absolute right-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Board Surface
+                    </p>
                     <button
-                      key={s.id}
                       type="button"
-                      disabled={!isInstructor}
-                      onClick={() => handleSurfaceChange(s.id)}
-                      className={`rounded-md border px-2 py-1 text-left text-[11px] font-medium ${
-                        surface === s.id
-                          ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                          : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                      }`}
+                      onClick={() => setShowBoardMenu(false)}
+                      aria-label="Close board surface menu"
+                      title="Close"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                     >
-                      {s.label}
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  ))}
-                </div>
-                {surface === 'custom' && isInstructor && (
-                  <div className="mt-2 flex items-center justify-between text-xs">
-                    <span>Custom Color</span>
-                    <input
-                      type="color"
-                      value={customBgColor}
-                      onChange={(e) => handleSurfaceChange('custom', e.target.value)}
-                    />
                   </div>
-                )}
-
-                <div className="my-2.5 border-t border-slate-100 dark:border-slate-800" />
-                <p className="text-xs font-semibold text-slate-500">Export & Print</p>
-                <div className="mt-1.5 flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => downloadBoardImage('png')}
-                    className="flex-1 rounded-md border border-slate-200 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    PNG
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadBoardImage('jpg')}
-                    className="flex-1 rounded-md border border-slate-200 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    JPG
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    <Printer className="h-3 w-3" /> PDF
-                  </button>
-                </div>
-
-                {isInstructor && (
-                  <>
-                    <div className="my-2.5 border-t border-slate-100 dark:border-slate-800" />
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold text-slate-500">History & Templates</p>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleSaveSnapshot}
-                          className="text-[11px] font-medium text-blue-600 hover:underline"
-                        >
-                          + Snapshot
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSaveTemplate}
-                          className="text-[11px] font-medium text-slate-600 hover:underline dark:text-slate-300"
-                        >
-                          + Template
-                        </button>
-                      </div>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    {SURFACES.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        disabled={!isInstructor}
+                        onClick={() => {
+                          handleSurfaceChange(s.id);
+                          if (s.id !== 'custom') setShowBoardMenu(false);
+                        }}
+                        className={`rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
+                          surface === s.id
+                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                  {surface === 'custom' && isInstructor && (
+                    <div className="mt-2 flex items-center justify-between text-xs">
+                      <span>Custom Color</span>
+                      <input
+                        type="color"
+                        value={customBgColor}
+                        onChange={(e) => handleSurfaceChange('custom', e.target.value)}
+                      />
                     </div>
-                    {snapshots.length > 0 && (
-                      <div className="mt-2 max-h-28 space-y-1 overflow-y-auto">
-                        {snapshots.slice(0, 6).map((sn) => (
-                          <div
-                            key={sn.id}
-                            className="flex items-center justify-between rounded bg-slate-50 px-2 py-1 text-[11px] dark:bg-slate-800"
+                  )}
+
+                  <div className="my-2.5 border-t border-slate-100 dark:border-slate-800" />
+                  <p className="text-xs font-semibold text-slate-500">Export & Print</p>
+                  <div className="mt-1.5 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadBoardImage('png');
+                        setShowBoardMenu(false);
+                      }}
+                      className="flex-1 rounded-md border border-slate-200 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      PNG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadBoardImage('jpg');
+                        setShowBoardMenu(false);
+                      }}
+                      className="flex-1 rounded-md border border-slate-200 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      JPG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBoardMenu(false);
+                        window.print();
+                      }}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-slate-200 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Printer className="h-3 w-3" /> PDF
+                    </button>
+                  </div>
+
+                  {isInstructor && (
+                    <>
+                      <div className="my-2.5 border-t border-slate-100 dark:border-slate-800" />
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-semibold text-slate-500">History & Templates</p>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleSaveSnapshot}
+                            className="text-[11px] font-medium text-blue-600 hover:underline"
                           >
-                            <span className="truncate">{sn.label}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRestoreSnapshot(sn.id)}
-                              className="inline-flex items-center gap-0.5 font-medium text-blue-600"
-                            >
-                              <History className="h-3 w-3" /> Restore
-                            </button>
-                          </div>
-                        ))}
+                            + Snapshot
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveTemplate}
+                            className="text-[11px] font-medium text-slate-600 hover:underline dark:text-slate-300"
+                          >
+                            + Template
+                          </button>
+                        </div>
                       </div>
-                    )}
-                    {templates.length > 0 && (
-                      <p className="mt-2 text-[10px] text-slate-400">
-                        {templates.length} saved board template(s)
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
+                      {snapshots.length > 0 && (
+                        <div className="mt-2 max-h-28 space-y-1 overflow-y-auto">
+                          {snapshots.slice(0, 6).map((sn) => (
+                            <div
+                              key={sn.id}
+                              className="flex items-center justify-between rounded bg-slate-50 px-2 py-1 text-[11px] dark:bg-slate-800"
+                            >
+                              <span className="truncate">{sn.label}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreSnapshot(sn.id)}
+                                className="inline-flex items-center gap-0.5 font-medium text-blue-600"
+                              >
+                                <History className="h-3 w-3" /> Restore
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {templates.length > 0 && (
+                        <p className="mt-2 text-[10px] text-slate-400">
+                          {templates.length} saved board template(s)
+                        </p>
+                      )}
+                    </>
+                  )}
+
+                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBoardMenu(false);
+                        onExit();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                    >
+                      <ArrowLeft className="h-3 w-3" /> Exit Studio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBoardMenu(false)}
+                      className="rounded-md bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -1421,7 +1507,7 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
               <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                 <h4 className="text-xs font-semibold">Google Meet Video Session</h4>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Google Meet opens in a dedicated tab alongside this Deskboard whiteboard.
+                  Google Meet opens in a dedicated tab alongside this EDU by DeenJourney whiteboard.
                 </p>
                 {classroom.meetUri ? (
                   <div className="mt-3 space-y-2">
@@ -1496,6 +1582,38 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
               {allowStudentDrawing ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5 text-amber-600" />}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setRailOpen(true);
+              setRailTab('resources');
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+              railOpen && railTab === 'resources'
+                ? 'border-blue-600 bg-blue-600 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+            }`}
+            title={
+              isInstructor
+                ? 'Upload & Share Learning Resources'
+                : 'View Classroom Learning Resources'
+            }
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Resources</span>
+            {resourceCount > 0 && (
+              <span
+                className={`rounded px-1 font-mono text-[10px] ${
+                  railOpen && railTab === 'resources'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                }`}
+              >
+                {resourceCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -2089,13 +2207,18 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
           </div>
         </div>
 
-        {/* Right Collapsible Rail: AI Solver/Assistant | Live Chat | Attendance */}
+        {/* Right Collapsible Rail: AI Studio | Resources | Live Chat | Attendance */}
         {railOpen && (
           <aside className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white sm:w-96 no-print dark:border-slate-800 dark:bg-slate-900">
-            <div className="grid grid-cols-3 border-b border-slate-200 text-xs font-medium dark:border-slate-800">
+            <div className="grid grid-cols-4 border-b border-slate-200 text-[11px] font-medium dark:border-slate-800">
               {(
                 [
                   { id: 'ai', label: 'AI Studio', icon: Sparkles },
+                  {
+                    id: 'resources',
+                    label: resourceCount > 0 ? `Files (${resourceCount})` : 'Resources',
+                    icon: FolderOpen,
+                  },
                   { id: 'chat', label: `Chat (${messages.length})`, icon: MessageSquare },
                   { id: 'attendance', label: `Roll (${attendance.length})`, icon: Users },
                 ] as const
@@ -2106,18 +2229,35 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
                     key={t.id}
                     type="button"
                     onClick={() => setRailTab(t.id)}
-                    className={`flex items-center justify-center gap-1.5 border-b-2 py-2.5 ${
+                    className={`flex items-center justify-center gap-1 border-b-2 px-1 py-2.5 whitespace-nowrap ${
                       railTab === t.id
                         ? 'border-blue-600 text-blue-700 dark:text-blue-400'
                         : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
-                    {t.label}
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{t.label}</span>
                   </button>
                 );
               })}
             </div>
+
+            {/* LEARNING RESOURCES TAB */}
+            {railTab === 'resources' && (
+              <ClassroomResourcesPanel
+                variant="studio"
+                classroomId={classroom.id}
+                classroomTitle={classroom.title}
+                canManage={isInstructor}
+                refreshSignal={resourceRefreshSignal}
+                onCountChange={setResourceCount}
+                onInsertToBoard={
+                  isInstructor
+                    ? (noteTitle, lines) => insertAiNoteOnBoard(noteTitle, lines, 'assistant')
+                    : undefined
+                }
+              />
+            )}
 
             {/* AI TAB */}
             {railTab === 'ai' && (
@@ -2561,50 +2701,80 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
             )}
 
             {/* ATTENDANCE TAB */}
-            {railTab === 'attendance' && (
-              <div className="flex flex-1 flex-col overflow-hidden p-3 text-xs">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="font-semibold">Live Session Roll</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadCsvFile(
-                        `${classroom.roomCode}-attendance.csv`,
-                        ['Name', 'Email', 'Role', 'Status', 'Duration (min)'],
-                        attendance.map((a) => [
-                          a.participantName,
-                          a.participantEmail,
-                          a.role,
-                          a.status,
-                          Math.round(a.durationSeconds / 60),
-                        ])
-                      )
-                    }
-                    className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400"
-                  >
-                    <Download className="h-3 w-3" /> CSV
-                  </button>
-                </div>
-                <div className="flex-1 space-y-2 overflow-y-auto">
-                  {attendance.map((a) => (
-                    <div
-                      key={a.id}
-                      className="flex items-center justify-between rounded-lg border border-slate-200 px-2.5 py-2 dark:border-slate-800"
+            {railTab === 'attendance' && (() => {
+              const staffOnline = participants.filter((p) => p.role !== 'student');
+              const studentAttendance = attendance.filter((a) => !a.role || a.role === 'student');
+              const roleLabel = (r: string) =>
+                r === 'founder' ? 'Founder' : r === 'institute' ? 'Institute Admin' : r === 'teacher' ? 'Teacher' : r;
+              return (
+                <div className="flex flex-1 flex-col overflow-hidden p-3 text-xs">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="font-semibold">Student Attendance Roll</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadCsvFile(
+                          `${classroom.roomCode}-student-attendance.csv`,
+                          ['Student Name', 'Email', 'Role', 'Status', 'Duration (min)'],
+                          studentAttendance.map((a) => [
+                            a.participantName,
+                            a.participantEmail,
+                            'student',
+                            a.status,
+                            Math.round(a.durationSeconds / 60),
+                          ])
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">{a.participantName}</p>
-                        <p className="text-[10px] text-slate-500">
-                          {a.isOnline ? 'Online' : 'Left'} · {Math.max(1, Math.round(a.durationSeconds / 60))}m
+                      <Download className="h-3 w-3" /> CSV
+                    </button>
+                  </div>
+                  <div className="flex-1 space-y-2 overflow-y-auto">
+                    {staffOnline.length > 0 && (
+                      <div className="mb-2 space-y-1.5 border-b border-slate-200 pb-2 dark:border-slate-800">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Instructors &amp; Hosts Online
                         </p>
+                        {staffOnline.map((p) => (
+                          <div
+                            key={p.uid}
+                            className="flex items-center justify-between rounded-lg border border-blue-200/70 bg-blue-50/50 px-2.5 py-1.5 dark:border-blue-900/50 dark:bg-blue-950/30"
+                          >
+                            <p className="truncate font-medium text-slate-800 dark:text-slate-100">{p.name}</p>
+                            <span className="shrink-0 rounded bg-blue-600/10 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-400/15 dark:text-blue-300">
+                              {roleLabel(p.role)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                      <span className="font-mono text-[10px] uppercase text-slate-600 dark:text-slate-300">
-                        {a.status}
-                      </span>
-                    </div>
-                  ))}
+                    )}
+                    {studentAttendance.length === 0 ? (
+                      <p className="py-4 text-center text-[11px] text-slate-400">
+                        No students recorded in this session yet.
+                      </p>
+                    ) : (
+                      studentAttendance.map((a) => (
+                        <div
+                          key={a.id}
+                          className="flex items-center justify-between rounded-lg border border-slate-200 px-2.5 py-2 dark:border-slate-800"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{a.participantName}</p>
+                            <p className="text-[10px] text-slate-500">
+                              {a.isOnline ? 'Online' : 'Left'} · {Math.max(1, Math.round(a.durationSeconds / 60))}m
+                            </p>
+                          </div>
+                          <span className="font-mono text-[10px] uppercase text-slate-600 dark:text-slate-300">
+                            {a.status}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </aside>
         )}
       </div>

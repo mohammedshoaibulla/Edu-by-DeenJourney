@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { Type, ThinkingLevel } from '@google/genai';
 import {
   db,
   createNotification,
@@ -16,21 +16,21 @@ import {
   type AuthedRequest,
   type SessionPayload,
 } from './auth';
-
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const SUPPORTS_THINKING_LEVEL = /^gemini-[34]/i.test(GEMINI_MODEL);
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+import { generateFreeContent, isGeminiConfigured } from './geminiClient';
+import { filterBrainDashboardByRole } from './roleDataFilter';
 
 const eduRouter = Router();
 const aiLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'edu_ai' });
+
+// Fee-only admins are strictly confined to Fee Management and cannot access academic/classroom endpoints
+eduRouter.use(requireAuth, (req: AuthedRequest, res, next) => {
+  if (req.authUser?.role === 'fee_admin') {
+    return res.status(403).json({
+      error: 'Fee Admin accounts are restricted to Fee Management only.',
+    });
+  }
+  return next();
+});
 
 function stripImagePrefix(imageBase64: string): string {
   return String(imageBase64 || '').replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
@@ -259,8 +259,11 @@ eduRouter.get('/brain/dashboard', requireAuth, (req: AuthedRequest, res) => {
       (
         db
           .prepare(
-            `SELECT COUNT(DISTINCT participant_uid) as c FROM attendance_records
-             WHERE classroom_id IN (${placeholders}) AND session_date = ? AND status IN ('present', 'late')`
+            `SELECT COUNT(DISTINCT a.participant_uid) as c FROM attendance_records a
+             LEFT JOIN users u ON u.id = a.participant_uid
+             WHERE a.classroom_id IN (${placeholders}) AND a.session_date = ?
+               AND COALESCE(u.role, a.role) = 'student'
+               AND a.status IN ('present', 'late')`
           )
           .get(...classIds, todayStr) as any
       )?.c || 0;
@@ -323,22 +326,24 @@ eduRouter.get('/brain/dashboard', requireAuth, (req: AuthedRequest, res) => {
       createdAt: Number(r.created_at),
     }));
 
-    const latestSubs: any[] = db
-      .prepare(
-        `SELECT s.id, s.student_name, s.submitted_at, h.title as hw_title
-         FROM homework_submissions s JOIN homework h ON h.id = s.homework_id
-         WHERE h.classroom_id IN (${placeholders})
-         ORDER BY s.submitted_at DESC LIMIT 5`
-      )
-      .all(...classIds);
-    for (const s of latestSubs) {
-      recentActivities.push({
-        id: s.id,
-        kind: 'homework',
-        title: `${s.student_name} submitted homework`,
-        detail: s.hw_title,
-        createdAt: Number(s.submitted_at),
-      });
+    if (user.role !== 'student') {
+      const latestSubs: any[] = db
+        .prepare(
+          `SELECT s.id, s.student_name, s.submitted_at, h.title as hw_title
+           FROM homework_submissions s JOIN homework h ON h.id = s.homework_id
+           WHERE h.classroom_id IN (${placeholders})
+           ORDER BY s.submitted_at DESC LIMIT 5`
+        )
+        .all(...classIds);
+      for (const s of latestSubs) {
+        recentActivities.push({
+          id: s.id,
+          kind: 'homework',
+          title: `${s.student_name} submitted homework`,
+          detail: s.hw_title,
+          createdAt: Number(s.submitted_at),
+        });
+      }
     }
 
     const latestDoubts: any[] = db
@@ -366,35 +371,37 @@ eduRouter.get('/brain/dashboard', requireAuth, (req: AuthedRequest, res) => {
     new Set(recentReports.flatMap((r) => r.suggestedRevisionTopics || []))
   ).slice(0, 8);
 
-  return res.json({
-    metrics: {
-      todaysClassesCount: todaysClasses.length,
-      upcomingClassesCount: upcomingClasses.length,
-      studentsPresentToday: presentToday,
-      pendingHomeworkCount: pendingHomework,
-      homeworkSubmissionsCount: totalSubmissions,
-      unansweredDoubtsCount: unansweredDoubts,
-      reportsGeneratedCount: recentReports.length,
-    },
-    todaysClasses: todaysClasses.slice(0, 8).map((c) => ({
-      id: c.id,
-      title: c.title,
-      subject: c.subject,
-      roomCode: c.room_code,
-      scheduledAt: c.scheduled_at ? Number(c.scheduled_at) : null,
-      meetUri: c.meet_uri || '',
-    })),
-    upcomingClasses: upcomingClasses.slice(0, 8).map((c) => ({
-      id: c.id,
-      title: c.title,
-      subject: c.subject,
-      roomCode: c.room_code,
-      scheduledAt: c.scheduled_at ? Number(c.scheduled_at) : null,
-    })),
-    revisionTopics,
-    reports: recentReports,
-    recentActivities: recentActivities.slice(0, 10),
-  });
+  return res.json(
+    filterBrainDashboardByRole(user, {
+      metrics: {
+        todaysClassesCount: todaysClasses.length,
+        upcomingClassesCount: upcomingClasses.length,
+        studentsPresentToday: presentToday,
+        pendingHomeworkCount: pendingHomework,
+        homeworkSubmissionsCount: user.role === 'student' ? undefined : totalSubmissions,
+        unansweredDoubtsCount: unansweredDoubts,
+        reportsGeneratedCount: recentReports.length,
+      },
+      todaysClasses: todaysClasses.slice(0, 8).map((c) => ({
+        id: c.id,
+        title: c.title,
+        subject: c.subject,
+        roomCode: c.room_code,
+        scheduledAt: c.scheduled_at ? Number(c.scheduled_at) : null,
+        meetUri: c.meet_uri || '',
+      })),
+      upcomingClasses: upcomingClasses.slice(0, 8).map((c) => ({
+        id: c.id,
+        title: c.title,
+        subject: c.subject,
+        roomCode: c.room_code,
+        scheduledAt: c.scheduled_at ? Number(c.scheduled_at) : null,
+      })),
+      revisionTopics,
+      reports: recentReports,
+      recentActivities: recentActivities.slice(0, 10),
+    })
+  );
 });
 
 eduRouter.post(
@@ -403,7 +410,7 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
+      if (!isGeminiConfigured()) {
         return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
       }
       const user = req.authUser!;
@@ -468,7 +475,7 @@ eduRouter.post(
         `Student doubts: ${doubtRows.length}, chat questions: ${chatQuestions.length}, exam attempts: ${examRows.length}`,
       ].join(' · ');
 
-      const prompt = `You are Classroom Brain AI for Deskboard.
+      const prompt = `You are Classroom Brain AI for EDU by DeenJourney.
 CRITICAL RULE: Base your report STRICTLY on the actual classroom data provided below. NEVER invent topics, equations, or student struggles that are not evidenced below. If evidence for a section is limited, explicitly say what was observed and keep recommendations conservative.
 
 Classroom: ${cls.title} (Subject: ${cls.subject})
@@ -498,11 +505,10 @@ Generate:
 1. A grounded post-class report (summary, topicsCovered, importantConcepts, questionsSolved, homeworkRecommendations, suggestedRevisionTopics, learningObjectives, needsExplanation).
 2. An ordered 4-to-6 step AI Recommendation Engine plan (nextActivities) for the teacher's next teaching sequence, each with a unique id, step title, rationale grounded in the evidence, and activityType ('revise' | 'explain' | 'visual_example' | 'practice' | 'quiz' | 'review').`;
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: prompt,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -794,7 +800,7 @@ function computeStudentUnderstanding(studentUid: string) {
   const recommendedPractice: string[] = [];
   if (evidenceCount === 0) {
     recommendedPractice.push(
-      'Complete at least one graded homework, Live Arena quiz, or exam so Deskboard has evidence to measure topic mastery.'
+      'Complete at least one graded homework, Live Arena quiz, or exam so EDU by DeenJourney has evidence to measure topic mastery.'
     );
   } else {
     for (const w of topicsRequiringImprovement.slice(0, 4)) {
@@ -820,7 +826,7 @@ function computeStudentUnderstanding(studentUid: string) {
     evidenceCount,
     evidenceExplanation:
       evidenceCount === 0
-        ? 'No graded homework, quiz, or exam assessments exist yet for this student. Deskboard does not guess understanding without assessment evidence.'
+        ? 'No graded homework, quiz, or exam assessments exist yet for this student. EDU by DeenJourney does not guess understanding without assessment evidence.'
         : `Computed from ${hwSubs.filter((h) => h.marks !== null).length} graded homework(s), ${examSubs.length} exam(s), ${arenaSubs.length} live quiz(zes), and ${attendanceRows.length} attendance record(s).`,
     participationRate,
     overallAveragePct:
@@ -859,7 +865,7 @@ eduRouter.get(
       .prepare(
         `SELECT u.id, u.name, u.email FROM classroom_enrollments e
          JOIN users u ON u.id = e.student_uid
-         WHERE e.classroom_id = ? ORDER BY u.name ASC`
+         WHERE e.classroom_id = ? AND u.role = 'student' ORDER BY u.name ASC`
       )
       .all(classroomId);
 
@@ -1128,12 +1134,11 @@ ${recentChat.map((m) => `${m.role === 'student' ? 'Student' : 'Tutor'}: ${m.cont
 Student's New Message:
 ${cleanMsg}`;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateFreeContent({
       contents: prompt,
       config: {
-        ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-        systemInstruction: `You are Deskboard Personal AI Tutor. Respond strictly in ${language}. Be encouraging, clear, accurate, and age-appropriate. Never invent grades or fake syllabus items not in the student's context. Always end with a short suggested next revision step.`,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        systemInstruction: `You are EDU by DeenJourney Personal AI Tutor. Respond strictly in ${language}. Be encouraging, clear, accurate, and age-appropriate. Never invent grades or fake syllabus items not in the student's context. Always end with a short suggested next revision step.`,
       },
     });
 
@@ -1307,13 +1312,12 @@ eduRouter.post(
         return res.status(400).json({ error: 'No open doubts in this classroom to analyze.' });
       }
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Classroom: ${access.classroom.title} (${access.classroom.subject}).
 Group these anonymous student doubts into clean topic cluster labels and draft a clear, accurate teacher-reviewable suggested answer for each doubt ID:
 ${openDoubts.map((d) => `ID: ${d.id} | Topic: ${d.topic_tag} | Question: ${d.question_text}`).join('\n')}`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1461,8 +1465,7 @@ eduRouter.post(
       const marks = Math.min(200, Math.max(5, Number(totalMarks || 40)));
       const typesList = Array.isArray(questionTypes) && questionTypes.length ? questionTypes.join(', ') : 'Mixed';
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Generate a structured academic worksheet:
 Subject: ${subject}
 Class/Grade: ${classLevel}
@@ -1479,7 +1482,7 @@ ${
 }
 Keep answer keys and explanations separate in answerKey.`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1745,8 +1748,7 @@ eduRouter.post(
         .map((t) => `[${Math.floor(t.timeOffsetSec / 60)}:${String(t.timeOffsetSec % 60).padStart(2, '0')}] ${t.label}`)
         .join('\n');
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Convert this actual classroom session into structured student-ready lesson notes. Do NOT invent concepts outside the session evidence.
 Classroom: ${access.classroom.title} (${access.classroom.subject})
 Board Content:
@@ -1758,7 +1760,7 @@ ${timelineCtx || '0:00 Session Start'}
 Session Transcript / Teacher Notes:
 ${String(transcript || '').slice(0, 4000)}`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2044,14 +2046,13 @@ eduRouter.post(
       if (!access.ok) return res.status(access.status).json({ error: access.error });
 
       const count = Math.min(15, Math.max(3, Number(questionCount || 6)));
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Generate ${count} engaging, accurate multiple-choice competition questions for a live classroom learning arena.
 Subject: ${subject}
 Topic: ${topic}
 Each question must have exactly 4 distinct options and a 0-based correctIndex (0, 1, 2, or 3) plus a brief explanation.`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2206,8 +2207,7 @@ eduRouter.post(
       const access = assertClassroomAccess(user, String(classroomId), true);
       if (!access.ok) return res.status(access.status).json({ error: access.error });
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: {
           parts: [
             { inlineData: { mimeType: 'image/png', data: stripImagePrefix(imageBase64) } },
@@ -2227,7 +2227,7 @@ Provide 4 to 6 animated steps with narration, plus 4 to 7 positioned nodes (x: 8
           ],
         },
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2599,8 +2599,7 @@ eduRouter.post(
       const subN = Math.min(10, Math.max(1, Number(subjectiveCount || 2)));
       const marks = Math.min(200, Math.max(10, Number(totalMarks || 40)));
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Generate a structured academic examination paper with TWO parallel versions (Version A and Version B — testing the same chapters with different numbers/wording to reduce copying) plus a separate answer key.
 Subject: ${subject}
 Chapters: ${chapters}
@@ -2608,7 +2607,7 @@ Difficulty: ${difficulty}
 Structure: ${objN} objective MCQ questions (kind: 'objective', 4 options each, correctAnswer must EXACTLY match one of the 4 option strings) AND ${subN} subjective questions (kind: 'subjective', requiring written explanation/working).
 Marks across questions in each version should sum to ${marks}.`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2815,8 +2814,7 @@ eduRouter.post(
         return res.json({ evaluations: [], suggestedSubjectiveScore: 0 });
       }
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: `Assist the teacher in evaluating a student's subjective exam answers. This is a DRAFT suggestion for teacher review.
 ${subjectiveQs
   .map(
@@ -2828,7 +2826,7 @@ Student Answer: ${answers[q.id] || '(No answer submitted)'}`
   )
   .join('\n\n')}`,
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

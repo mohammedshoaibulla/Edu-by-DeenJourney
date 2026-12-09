@@ -39,6 +39,8 @@ const ALERT_TYPES = [
 
 export const ParentAlertsPanel: React.FC<ParentAlertsPanelProps> = ({ role }) => {
   const canSend = role === 'founder' || role === 'institute' || role === 'teacher';
+  const visibleAlertTypes =
+    role === 'teacher' ? ALERT_TYPES.filter((t) => t.id !== 'fee_due') : ALERT_TYPES;
   const [students, setStudents] = useState<{ uid: string; name: string; email: string }[]>([]);
   const [alerts, setAlerts] = useState<ParentAlertItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -167,7 +169,9 @@ export const ParentAlertsPanel: React.FC<ParentAlertsPanelProps> = ({ role }) =>
         </h2>
         <p className="mt-0.5 text-xs text-slate-500">
           {canSend
-            ? 'Auto-draft factual weekly parent updates from real attendance, homework, marks & fee invoices, then publish to Parent Connect or share via WhatsApp/Email in one click.'
+            ? role === 'teacher'
+              ? 'Auto-draft factual weekly parent updates from real attendance, homework & marks, then publish to Parent Connect or share via WhatsApp/Email in one click.'
+              : 'Auto-draft factual weekly parent updates from real attendance, homework, marks & fee invoices, then publish to Parent Connect or share via WhatsApp/Email in one click.'
             : 'All official alerts, absence notifications, and weekly academic digests sent by teachers and institute admins.'}
         </p>
       </div>
@@ -217,7 +221,7 @@ export const ParentAlertsPanel: React.FC<ParentAlertsPanelProps> = ({ role }) =>
                 onChange={(e) => setAlertType(e.target.value as any)}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
               >
-                {ALERT_TYPES.map((t) => (
+                {visibleAlertTypes.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.label}
                   </option>
@@ -318,7 +322,7 @@ export const ParentAlertsPanel: React.FC<ParentAlertsPanelProps> = ({ role }) =>
                     Send on WhatsApp
                   </a>
                   <a
-                    href={buildMailtoHref(title || 'Deskboard Parent Update', message, parentEmail)}
+                    href={buildMailtoHref(title || 'EDU by DeenJourney Parent Update', message, parentEmail)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
                     <Mail className="h-3.5 w-3.5" />

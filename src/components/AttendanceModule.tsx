@@ -73,6 +73,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
   const filtered = useMemo(() => {
     return records.filter((r) => {
+      if (r.role && r.role !== 'student') return false;
       if (selectedMonth && !r.sessionDate.startsWith(selectedMonth)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -161,7 +162,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const exportCsv = () => {
     if (viewMode === 'monthly') {
       downloadCsvFile(
-        `deskboard-attendance-monthly-${selectedMonth || 'all'}.csv`,
+        `edu-by-deenjourney-attendance-monthly-${selectedMonth || 'all'}.csv`,
         ['Student', 'Email', 'Present', 'Late', 'Absent', 'Excused', 'Total Sessions', 'Attendance %'],
         monthlySummary.map((s) => [
           s.name,
@@ -176,7 +177,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
       );
     } else {
       downloadCsvFile(
-        `deskboard-attendance-${selectedMonth || 'all'}.csv`,
+        `edu-by-deenjourney-attendance-${selectedMonth || 'all'}.csv`,
         ['Date', 'Classroom', 'Participant', 'Email', 'Status', 'Source', 'Duration (min)', 'Notes'],
         filtered.map((r) => [
           r.sessionDate,

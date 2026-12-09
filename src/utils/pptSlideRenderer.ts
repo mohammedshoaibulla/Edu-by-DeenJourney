@@ -215,7 +215,7 @@ export async function renderSlideToDataUrl(
   // Subtle bottom footer hint
   ctx.fillStyle = '#94A3B8';
   ctx.font = '500 15px Inter, system-ui, sans-serif';
-  ctx.fillText('Deskboard Explain PPT • Annotate freely with pen, highlighter, shapes, ruler, compass & AI', 56, H - 36);
+  ctx.fillText('EDU by DeenJourney Explain PPT • Annotate freely with pen, highlighter, shapes, ruler, compass & AI', 56, H - 36);
 
   return canvas.toDataURL('image/png');
 }

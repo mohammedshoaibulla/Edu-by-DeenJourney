@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AuthPortals } from './components/AuthPortals';
 import { ClassroomStudio } from './components/ClassroomStudio';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FeeAdminDashboard } from './components/FeeAdminDashboard';
 import { FounderDashboard } from './components/FounderDashboard';
 import { InstituteDashboard } from './components/InstituteDashboard';
 import { ParentDashboard } from './components/ParentDashboard';
@@ -95,7 +96,12 @@ export default function App() {
 
   const handleOpenPortal = (portal: UserRole) => {
     // If already logged into this portal role, go straight to dashboard without forcing re-login
-    if (user && (user.role === portal || (portal === 'student' && user.role === 'parent'))) {
+    if (
+      user &&
+      (user.role === portal ||
+        (portal === 'student' && user.role === 'parent') ||
+        (portal === 'institute' && user.role === 'fee_admin'))
+    ) {
       setRoute({ kind: 'dashboard' });
       return;
     }
@@ -144,6 +150,14 @@ export default function App() {
             darkMode={darkMode}
             onToggleDark={toggleDark}
             onOpenClassroom={(classroom) => setRoute({ kind: 'studio', classroom })}
+            onExploreWebsite={handleExploreWebsite}
+            onLogout={handleLogout}
+          />
+        ) : user.role === 'fee_admin' ? (
+          <FeeAdminDashboard
+            user={user}
+            darkMode={darkMode}
+            onToggleDark={toggleDark}
             onExploreWebsite={handleExploreWebsite}
             onLogout={handleLogout}
           />

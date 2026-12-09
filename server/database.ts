@@ -506,7 +506,7 @@ db.exec(`
   );
 
   -- =========================================================================
-  -- DESKBOARD SUITE MODULES (Fees, Timetable, Sheet Grader, Certs, Alerts)
+  -- EDU BY DEENJOURNEY SUITE MODULES (Fees, Timetable, Sheet Grader, Certs, Alerts)
   -- =========================================================================
   CREATE TABLE IF NOT EXISTS fee_invoices (
     id TEXT PRIMARY KEY,
@@ -700,6 +700,180 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_salary_payments_offer ON teacher_salary_payments(offer_id, paid_at DESC);
   CREATE INDEX IF NOT EXISTS idx_salary_payments_teacher ON teacher_salary_payments(teacher_uid, paid_at DESC);
+
+  -- =========================================================================
+  -- GOVERNANCE: INSTITUTE FEE ADMINS (MAX 5), CONDUCT REPORTS & PARENT REVIEW
+  -- =========================================================================
+  CREATE TABLE IF NOT EXISTS institute_fee_admins (
+    id TEXT PRIMARY KEY,
+    institute_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended')),
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_fee_admins_inst ON institute_fee_admins(institute_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS conduct_reports (
+    id TEXT PRIMARY KEY,
+    reporter_uid TEXT NOT NULL,
+    reporter_name TEXT NOT NULL,
+    reporter_role TEXT NOT NULL,
+    target_type TEXT NOT NULL CHECK(target_type IN ('teacher', 'institute')),
+    target_id TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    institute_id TEXT,
+    classroom_id TEXT,
+    category TEXT NOT NULL DEFAULT 'poor_teaching',
+    severity TEXT NOT NULL DEFAULT 'medium' CHECK(severity IN ('low', 'medium', 'high', 'critical')),
+    description TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'under_review', 'suspended_target', 'resolved', 'dismissed')),
+    resolution_notes TEXT NOT NULL DEFAULT '',
+    reviewed_by_uid TEXT,
+    reviewed_by_name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_conduct_reports_status ON conduct_reports(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_conduct_reports_inst ON conduct_reports(institute_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS parent_report_reviews (
+    id TEXT PRIMARY KEY,
+    student_uid TEXT NOT NULL,
+    institute_id TEXT,
+    parent_label TEXT NOT NULL DEFAULT 'Parent / Guardian',
+    acknowledged_note TEXT NOT NULL DEFAULT '',
+    reviewed_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_parent_reviews_student ON parent_report_reviews(student_uid, reviewed_at DESC);
+
+  CREATE TABLE IF NOT EXISTS parent_report_warnings (
+    id TEXT PRIMARY KEY,
+    student_uid TEXT NOT NULL,
+    student_name TEXT NOT NULL,
+    institute_id TEXT,
+    triggered_by_uid TEXT NOT NULL,
+    triggered_by_role TEXT NOT NULL,
+    days_unchecked INTEGER NOT NULL DEFAULT 0,
+    warning_message TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'warned' CHECK(status IN ('warned', 'acknowledged', 'student_suspended')),
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_parent_warnings_student ON parent_report_warnings(student_uid, created_at DESC);
+
+  -- =========================================================================
+  -- CLASSROOM LEARNING RESOURCES (Teacher Uploads, Links & Study Notes)
+  -- =========================================================================
+  CREATE TABLE IF NOT EXISTS classroom_resources (
+    id TEXT PRIMARY KEY,
+    classroom_id TEXT NOT NULL,
+    institute_id TEXT,
+    uploaded_by_uid TEXT NOT NULL,
+    uploaded_by_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'notes' CHECK(category IN ('notes', 'slides', 'worksheet', 'video', 'link', 'reference')),
+    resource_type TEXT NOT NULL DEFAULT 'file' CHECK(resource_type IN ('file', 'link', 'note')),
+    file_url TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    file_mime TEXT NOT NULL DEFAULT '',
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    external_url TEXT NOT NULL DEFAULT '',
+    note_content TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_classroom_resources_cls ON classroom_resources(classroom_id, pinned DESC, created_at DESC);
+
+  -- =========================================================================
+  -- FOUNDER INSTITUTION PLAN BILLING, OFFICIAL CERTIFICATES & APP ID CARDS
+  -- (Strictly Admin/Founder-issued official records)
+  -- =========================================================================
+  CREATE TABLE IF NOT EXISTS institution_plan_bills (
+    id TEXT PRIMARY KEY,
+    bill_no TEXT UNIQUE NOT NULL,
+    institute_id TEXT NOT NULL,
+    institute_name TEXT NOT NULL,
+    institute_email TEXT NOT NULL DEFAULT '',
+    institute_address TEXT NOT NULL DEFAULT '',
+    institute_phone TEXT NOT NULL DEFAULT '',
+    plan_type TEXT NOT NULL DEFAULT 'standard' CHECK(plan_type IN ('standard', 'custom')),
+    plan_name TEXT NOT NULL,
+    billing_cycle TEXT NOT NULL DEFAULT 'annual' CHECK(billing_cycle IN ('monthly', 'quarterly', 'annual', 'one_time', 'custom')),
+    custom_features_json TEXT NOT NULL DEFAULT '[]',
+    max_teachers INTEGER NOT NULL DEFAULT 25,
+    max_students INTEGER NOT NULL DEFAULT 500,
+    ai_daily_limit INTEGER NOT NULL DEFAULT 300,
+    subtotal_cents INTEGER NOT NULL DEFAULT 0,
+    discount_cents INTEGER NOT NULL DEFAULT 0,
+    tax_percent REAL NOT NULL DEFAULT 0,
+    tax_cents INTEGER NOT NULL DEFAULT 0,
+    total_cents INTEGER NOT NULL DEFAULT 0,
+    paid_cents INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('requested', 'unpaid', 'partial', 'paid', 'cancelled')),
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_reference TEXT NOT NULL DEFAULT '',
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_until TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    issued_by_uid TEXT NOT NULL,
+    issued_by_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    paid_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_inst_plan_bills_inst ON institution_plan_bills(institute_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_inst_plan_bills_status ON institution_plan_bills(status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS institution_certificates (
+    id TEXT PRIMARY KEY,
+    cert_no TEXT UNIQUE NOT NULL,
+    verification_code TEXT UNIQUE NOT NULL,
+    institute_id TEXT NOT NULL,
+    institute_name TEXT NOT NULL,
+    principal_name TEXT NOT NULL DEFAULT '',
+    institute_address TEXT NOT NULL DEFAULT '',
+    bill_id TEXT,
+    certificate_title TEXT NOT NULL DEFAULT 'Official Partner Institution Certificate',
+    plan_name TEXT NOT NULL DEFAULT 'Academy Plan',
+    summary_text TEXT NOT NULL DEFAULT '',
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_until TEXT NOT NULL DEFAULT '',
+    issued_by_uid TEXT NOT NULL,
+    issued_by_name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+    issued_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_inst_certs_inst ON institution_certificates(institute_id, issued_at DESC);
+
+  CREATE TABLE IF NOT EXISTS official_id_cards (
+    id TEXT PRIMARY KEY,
+    card_no TEXT UNIQUE NOT NULL,
+    verification_code TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL,
+    card_role TEXT NOT NULL CHECK(card_role IN ('student', 'teacher')),
+    holder_name TEXT NOT NULL,
+    holder_email TEXT NOT NULL DEFAULT '',
+    photo_url TEXT NOT NULL DEFAULT '',
+    institute_id TEXT,
+    institute_name TEXT NOT NULL DEFAULT 'EDU by DeenJourney',
+    department_or_grade TEXT NOT NULL DEFAULT '',
+    designation_or_roll TEXT NOT NULL DEFAULT '',
+    emergency_contact TEXT NOT NULL DEFAULT '',
+    blood_group TEXT NOT NULL DEFAULT '',
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_until TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+    issued_by_uid TEXT NOT NULL,
+    issued_by_name TEXT NOT NULL,
+    issued_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_official_id_cards_user ON official_id_cards(user_id, issued_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_official_id_cards_inst ON official_id_cards(institute_id, card_role);
+  CREATE INDEX IF NOT EXISTS idx_official_id_cards_role ON official_id_cards(card_role, issued_at DESC);
 `);
 
 // Safe migrations for columns added to pre-existing SQLite tables
@@ -722,6 +896,10 @@ ensureColumn('chat_messages', "attachment_url TEXT DEFAULT ''");
 ensureColumn('chat_messages', "attachment_name TEXT DEFAULT ''");
 ensureColumn('chat_messages', "attachment_type TEXT DEFAULT ''");
 ensureColumn('users', 'parent_access_key TEXT');
+ensureColumn('users', "suspension_reason TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'privacy_accepted_at INTEGER');
+ensureColumn('institutes', 'is_suspended INTEGER NOT NULL DEFAULT 0');
+ensureColumn('institutes', "suspension_reason TEXT NOT NULL DEFAULT ''");
 ensureColumn('login_approval_requests', "tracking_id TEXT NOT NULL DEFAULT ''");
 
 db.exec(
@@ -805,7 +983,7 @@ db.prepare('UPDATE attendance_records SET is_online = 0').run();
 
 // Default platform settings
 const defaultSettings: Record<string, string> = {
-  platformName: 'Deskboard',
+  platformName: 'EDU by DeenJourney',
   founderName: 'Mohammed Suhaib Ulla',
   allowPublicRegistration: 'true',
   dailyAiLimitFree: '40',
@@ -818,6 +996,8 @@ const insertSetting = db.prepare(
 for (const [k, v] of Object.entries(defaultSettings)) {
   insertSetting.run(k, v);
 }
+db.prepare("UPDATE platform_settings SET value = 'EDU by DeenJourney' WHERE key = 'platformName' AND LOWER(value) IN ('deskboard', 'desk board')").run();
+db.prepare("UPDATE custom_forms SET description = REPLACE(description, 'Deskboard', 'EDU by DeenJourney') WHERE description LIKE '%Deskboard%'").run();
 
 // Seed default reusable Custom Forms in the Founder Form Builder (first run only)
 const formCount = (db.prepare('SELECT COUNT(*) as cnt FROM custom_forms').get() as any)?.cnt || 0;
@@ -828,7 +1008,7 @@ if (formCount === 0) {
       id: 'frm_institute_reg',
       slug: 'institute-registration',
       title: 'Institute Registration Form',
-      description: 'Register your school, academy, or coaching institute on Deskboard.',
+      description: 'Register your school, academy, or coaching institute on EDU by DeenJourney.',
       category: 'institute',
       targetRole: 'institute',
       accentColor: '#1D4ED8',
@@ -846,7 +1026,7 @@ if (formCount === 0) {
       id: 'frm_teacher_reg',
       slug: 'teacher-registration',
       title: 'Teacher Registration Form',
-      description: 'Apply to teach live classes with Deskboard Smart Whiteboard & AI Solver.',
+      description: 'Apply to teach live classes with EDU by DeenJourney Smart Whiteboard & AI Solver.',
       category: 'teacher',
       targetRole: 'teacher',
       accentColor: '#047857',

@@ -1,19 +1,8 @@
 import { Router } from 'express';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { Type, ThinkingLevel } from '@google/genai';
 import { db, logAiUsage, getTodayAiUsageCount } from './database';
 import { createRateLimiter, optionalAuth, requireAuth, type AuthedRequest } from './auth';
-
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const SUPPORTS_THINKING_LEVEL = /^gemini-[34]/i.test(GEMINI_MODEL);
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+import { formatGeminiError, generateFreeContent, isGeminiConfigured } from './geminiClient';
 
 const aiRouter = Router();
 const aiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'ai' });
@@ -48,7 +37,7 @@ function stripImagePrefix(imageBase64: string): string {
  */
 async function handleSolveMath(req: AuthedRequest, res: any) {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!isGeminiConfigured()) {
       return res.status(500).json({ error: 'GEMINI_API_KEY is not configured in server secrets.' });
     }
     const quota = checkDailyQuota(req);
@@ -68,8 +57,7 @@ async function handleSolveMath(req: AuthedRequest, res: any) {
         ? `Typed text boxes on the board:\n${typedTexts.map((t: string) => `- ${t}`).join('\n')}`
         : 'Read handwritten ink/chalk directly from the board image.';
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateFreeContent({
       contents: {
         parts: [
           { inlineData: { mimeType: 'image/png', data: stripImagePrefix(imageBase64) } },
@@ -84,7 +72,7 @@ async function handleSolveMath(req: AuthedRequest, res: any) {
         ],
       },
       config: {
-        ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } } : {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
         systemInstruction:
           'You are a rigorous mathematics professor and classroom tutor. Solve problems from arithmetic through calculus, linear algebra, and geometry accurately and clearly.',
         responseMimeType: 'application/json',
@@ -139,7 +127,7 @@ async function handleSolveMath(req: AuthedRequest, res: any) {
     });
   } catch (err: any) {
     console.error('AI solve-math error:', err);
-    return res.status(500).json({ error: err?.message || 'AI Math Solver failed.' });
+    return res.status(500).json({ error: formatGeminiError(err, 'AI Math Solver failed.') });
   }
 }
 
@@ -171,11 +159,10 @@ aiRouter.post('/math-followup', optionalAuth, aiRateLimiter, async (req: AuthedR
     };
 
     const promptText = prompts[String(action)] || prompts.simple_english;
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateFreeContent({
       contents: promptText,
       config: {
-        ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
           'Be clear, structured, accurate, and concise. Use clean plain text with Unicode math symbols (no raw LaTeX backslashes).',
       },
@@ -192,7 +179,7 @@ aiRouter.post('/math-followup', optionalAuth, aiRateLimiter, async (req: AuthedR
     });
   } catch (err: any) {
     console.error('AI math-followup error:', err);
-    return res.status(500).json({ error: err?.message || 'Follow-up generation failed.' });
+    return res.status(500).json({ error: formatGeminiError(err, 'Follow-up generation failed.') });
   }
 });
 
@@ -241,8 +228,7 @@ aiRouter.post('/teach-assist', optionalAuth, aiRateLimiter, async (req: AuthedRe
 Create a clear educational concept/process diagram with 4 to 7 well-spaced nodes and labeled directed edges suitable for a 600x380 diagram box (node x between 60 and 540, node y between 60 and 330).`,
       });
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: { parts },
         config: {
           responseMimeType: 'application/json',
@@ -319,11 +305,10 @@ Create a clear educational concept/process diagram with 4 to 7 well-spaced nodes
       }`,
     });
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateFreeContent({
       contents: { parts },
       config: {
-        ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
           'You are an experienced school and academy teaching assistant supporting Mathematics, Science, Social Science, English, Hindi, and general subjects. Keep output clear, classroom-ready, and easy to copy onto a whiteboard.',
       },
@@ -340,7 +325,7 @@ Create a clear educational concept/process diagram with 4 to 7 well-spaced nodes
     });
   } catch (err: any) {
     console.error('AI teach-assist error:', err);
-    return res.status(500).json({ error: err?.message || 'AI Teaching Assistant failed.' });
+    return res.status(500).json({ error: formatGeminiError(err, 'AI Teaching Assistant failed.') });
   }
 });
 
@@ -368,8 +353,7 @@ aiRouter.post('/generate-homework', requireAuth, aiRateLimiter, async (req: Auth
       text: `Class: ${classTitle}\nSubject: ${subject}\nBoard Text: ${typedCtx}\n\nAnalyze the lesson taught on this board and generate a ready-to-review student homework assignment with 5 clear, progressive questions directly reinforcing what was taught.`,
     });
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateFreeContent({
       contents: { parts },
       config: {
         responseMimeType: 'application/json',
@@ -398,7 +382,7 @@ aiRouter.post('/generate-homework', requireAuth, aiRateLimiter, async (req: Auth
     });
   } catch (err: any) {
     console.error('AI generate-homework error:', err);
-    return res.status(500).json({ error: err?.message || 'Failed to generate homework from board.' });
+    return res.status(500).json({ error: formatGeminiError(err, 'Failed to generate homework from board.') });
   }
 });
 
@@ -430,8 +414,7 @@ aiRouter.post('/analyze-board', optionalAuth, aiRateLimiter, async (req: AuthedR
         ? 'Focus strictly on proofreading every calculation, formula, fact, unit, and spelling written by the teacher. Flag genuine mistakes with corrections.'
         : 'Inspect the board for both unsolved math equations and genuine factual/calculation mistakes.';
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateFreeContent({
       contents: {
         parts: [
           { inlineData: { mimeType: 'image/png', data: stripImagePrefix(imageBase64) } },
@@ -439,7 +422,7 @@ aiRouter.post('/analyze-board', optionalAuth, aiRateLimiter, async (req: AuthedR
         ],
       },
       config: {
-        ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -489,7 +472,7 @@ aiRouter.post('/analyze-board', optionalAuth, aiRateLimiter, async (req: AuthedR
     });
   } catch (err: any) {
     console.error('AI analyze-board error:', err);
-    return res.status(500).json({ error: err?.message || 'Unable to analyze board.' });
+    return res.status(500).json({ error: formatGeminiError(err, 'Unable to analyze board.') });
   }
 });
 

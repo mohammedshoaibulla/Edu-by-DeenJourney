@@ -39,12 +39,12 @@ function buildStudentApprovalLetter(
     month: 'long',
     day: 'numeric',
   });
-  const instName = req.requestedInstituteName || 'Deskboard Partner Institution';
+  const instName = req.requestedInstituteName || 'EDU by DeenJourney Partner Institution';
   return `TEACHER REQUEST TO ADMIN — STUDENT LOGIN APPROVAL LETTER
 Date: ${dateStr}
 Reference ID: ${req.id}
 
-To: The Institution Administrator & Platform Founder, Deskboard
+To: The Institution Administrator & Platform Founder, EDU by DeenJourney
 From: ${teacherName} (${teacherEmail}) — Reviewing Teacher
 Institution: ${instName}
 
@@ -58,7 +58,7 @@ I hereby confirm that I have verified the registration details and Institution I
   • Student Email: ${req.applicantEmail}
   • Institution: ${instName}
 
-I formally request the Institution Admin (Stage 2) and Founder (Stage 3) to verify the attached Institution ID Card and approve full Deskboard login access for this student.
+I formally request the Institution Admin (Stage 2) and Founder (Stage 3) to verify the attached Institution ID Card and approve full EDU by DeenJourney login access for this student.
 
 Approved and Signed (Stage 1),
 ${teacherName}
@@ -631,7 +631,7 @@ export const LoginApprovalsPanel: React.FC<LoginApprovalsPanelProps> = ({
                     onClick={() =>
                       setViewerDoc({
                         title: `Institution ID Card — ${req.applicantName}`,
-                        subtitle: `${req.role.toUpperCase()} · ${req.requestedInstituteName || 'Deskboard Verification'}`,
+                        subtitle: `${req.role.toUpperCase()} · ${req.requestedInstituteName || 'EDU by DeenJourney Verification'}`,
                         url: req.idCardUrl,
                         fileName: req.idCardName,
                       })

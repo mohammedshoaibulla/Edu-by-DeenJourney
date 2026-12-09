@@ -2,21 +2,10 @@ import { Router } from 'express';
 import express from 'express';
 import path from 'path';
 import JSZip from 'jszip';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { Type, ThinkingLevel } from '@google/genai';
 import { createRateLimiter, optionalAuth, type AuthedRequest } from './auth';
 import { logAiUsage } from './database';
-
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const SUPPORTS_THINKING_LEVEL = /^gemini-[34]/i.test(GEMINI_MODEL);
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+import { formatGeminiError, generateFreeContent, isGeminiConfigured } from './geminiClient';
 
 const pptRouter = Router();
 const pptParseLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'ppt_parse' });
@@ -414,7 +403,7 @@ pptRouter.post(
   pptExplainLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
+      if (!isGeminiConfigured()) {
         return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       }
 
@@ -481,11 +470,10 @@ pptRouter.post(
       }
       parts.push({ text: contextText });
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+      const response = await generateFreeContent({
         contents: { parts },
         config: {
-          ...(SUPPORTS_THINKING_LEVEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -533,7 +521,7 @@ pptRouter.post(
       });
     } catch (err: any) {
       return res.status(500).json({
-        error: err?.message || 'AI slide explanation failed. Please try again.',
+        error: formatGeminiError(err, 'AI slide explanation failed. Please try again.'),
       });
     }
   }

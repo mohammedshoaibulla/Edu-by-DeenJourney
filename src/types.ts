@@ -1,4 +1,4 @@
-export type UserRole = 'founder' | 'institute' | 'teacher' | 'student' | 'parent';
+export type UserRole = 'founder' | 'institute' | 'fee_admin' | 'teacher' | 'student' | 'parent';
 
 export type BoardSurface =
   | 'whiteboard'
@@ -268,7 +268,9 @@ export interface Institute {
   address: string;
   plan: 'free' | 'academy' | 'enterprise';
   aiDailyLimit: number;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'suspended';
+  isSuspended?: boolean;
+  suspensionReason?: string;
   teacherCount?: number;
   studentCount?: number;
   classroomCount?: number;
@@ -684,5 +686,99 @@ export interface TeacherHiringOffer {
   createdAt: number;
   updatedAt: number;
 }
+
+export interface InstituteFeeAdmin {
+  id: string;
+  instituteId: string;
+  name: string;
+  email: string;
+  status: 'active' | 'suspended';
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface ConductReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  reporterRole: string;
+  targetType: 'teacher' | 'institute';
+  targetId: string;
+  targetName: string;
+  instituteId: string | null;
+  classroomId: string | null;
+  category:
+    | 'poor_teaching'
+    | 'missed_classes'
+    | 'abnormal_behavior'
+    | 'student_mistreatment'
+    | 'other';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  description: string;
+  status: 'open' | 'under_review' | 'suspended_target' | 'resolved' | 'dismissed';
+  resolutionNotes: string;
+  reviewedByUid: string | null;
+  reviewedByName: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ParentReportWarning {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  instituteId: string | null;
+  daysUnchecked: number;
+  warningMessage: string;
+  status: 'warned' | 'acknowledged' | 'student_suspended';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface ParentComplianceStudent {
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  instituteId: string | null;
+  instituteName: string;
+  studentStatus: 'active' | 'pending' | 'suspended';
+  suspensionReason: string;
+  lastReviewedAt: number | null;
+  daysSinceReview: number | null;
+  activeWarningsCount: number;
+  latestWarning: ParentReportWarning | null;
+}
+
+export type ResourceCategory =
+  | 'notes'
+  | 'slides'
+  | 'worksheet'
+  | 'video'
+  | 'link'
+  | 'reference';
+
+export interface ClassroomResource {
+  id: string;
+  classroomId: string;
+  classroomTitle?: string;
+  classroomSubject?: string;
+  roomCode?: string;
+  instituteId: string | null;
+  uploadedByUid: string;
+  uploadedByName: string;
+  title: string;
+  description: string;
+  category: ResourceCategory;
+  resourceType: 'file' | 'link' | 'note';
+  fileUrl: string;
+  fileName: string;
+  fileMime: string;
+  fileSizeBytes: number;
+  externalUrl: string;
+  noteContent: string;
+  pinned: boolean;
+  createdAt: number;
+}
+
 
 

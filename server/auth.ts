@@ -112,21 +112,57 @@ export function verifySessionToken(token: string): SessionPayload | null {
  */
 export function isAccountActive(payload: SessionPayload): boolean {
   try {
-    const uid = payload.role === 'parent' ? payload.studentUid : payload.uid;
-    if (!uid) return false;
+    if (payload.role === 'fee_admin') {
+      const feeRow: any = db
+        .prepare(
+          `SELECT f.status, i.status AS institute_status, COALESCE(i.is_suspended, 0) AS institute_suspended,
+                  u.status AS admin_user_status
+           FROM institute_fee_admins f
+           INNER JOIN institutes i ON i.id = f.institute_id
+           LEFT JOIN users u ON u.id = i.admin_user_id
+           WHERE f.id = ?`
+        )
+        .get(payload.uid);
+      if (!feeRow) return false;
+      if (feeRow.status !== 'active') return false;
+      if (feeRow.institute_status !== 'approved' || Number(feeRow.institute_suspended) === 1) return false;
+      if (feeRow.admin_user_status && feeRow.admin_user_status !== 'active') return false;
+      return true;
+    }
+
+    if (payload.role === 'parent') {
+      if (!payload.studentUid) return false;
+      // Allow parents read-only report access even if student is suspended so they can review the report & warning
+      const stRow: any = db
+        .prepare("SELECT id, status FROM users WHERE id = ? AND role = 'student'")
+        .get(payload.studentUid);
+      return Boolean(stRow && stRow.status !== 'pending');
+    }
+
     const row: any = db
       .prepare(
-        `SELECT u.status, u.role, u.institute_id, i.status AS institute_status
+        `SELECT u.status, u.role, u.institute_id,
+                i.status AS institute_status,
+                COALESCE(i.is_suspended, 0) AS institute_suspended,
+                lar.current_stage AS approval_stage
          FROM users u
          LEFT JOIN institutes i ON i.id = u.institute_id
+         LEFT JOIN login_approval_requests lar ON lar.user_id = u.id
          WHERE u.id = ?`
       )
-      .get(uid);
+      .get(payload.uid);
     if (!row || row.status !== 'active') return false;
-    if (row.role === 'institute' && row.institute_status !== 'approved') {
+    if (row.role !== 'founder' && row.approval_stage && row.approval_stage !== 'approved') {
       return false;
     }
-    if (row.role === 'teacher' && row.institute_id && row.institute_status !== 'approved') {
+    if (row.role === 'institute' && (row.institute_status !== 'approved' || Number(row.institute_suspended) === 1)) {
+      return false;
+    }
+    if (
+      (row.role === 'teacher' || row.role === 'student') &&
+      row.institute_id &&
+      (row.institute_status !== 'approved' || Number(row.institute_suspended) === 1)
+    ) {
       return false;
     }
     return true;

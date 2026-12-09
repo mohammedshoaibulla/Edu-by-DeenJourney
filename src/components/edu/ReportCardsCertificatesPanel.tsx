@@ -188,7 +188,7 @@ function renderCertificateToDataUrl(cert: CertificateItem): string {
   ctx.fillText(cert.issuedByName, 140, footerY + 10);
   ctx.fillStyle = '#64748B';
   ctx.font = '400 19px system-ui, -apple-system, sans-serif';
-  ctx.fillText('Authorized Educator · Deskboard', 140, footerY + 44);
+  ctx.fillText('Authorized Educator · EDU by DeenJourney', 140, footerY + 44);
 
   // Center: Verification ID
   ctx.textAlign = 'center';
@@ -360,7 +360,7 @@ export const ReportCardsCertificatesPanel: React.FC<ReportCardsCertificatesPanel
       .replace(/^-|-$/g, '');
     const link = document.createElement('a');
     link.href = dataUrl;
-    link.download = `deskboard-certificate-${safeSlug || 'award'}.png`;
+    link.download = `edu-by-deenjourney-certificate-${safeSlug || 'award'}.png`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -826,7 +826,7 @@ export const ReportCardsCertificatesPanel: React.FC<ReportCardsCertificatesPanel
             <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 pt-5 text-left text-xs text-slate-600">
               <div>
                 <p className="font-bold text-slate-900">{previewCert.issuedByName}</p>
-                <p>Authorized Educator · Deskboard</p>
+                <p>Authorized Educator · EDU by DeenJourney</p>
               </div>
               <div className="flex items-center gap-1.5 font-mono text-emerald-700">
                 <ShieldCheck className="h-4 w-4" />

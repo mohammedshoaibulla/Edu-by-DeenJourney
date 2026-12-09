@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   BookOpen,
   Brain,
   CalendarCheck,
+  CheckCircle2,
   Compass,
   FileBarChart2,
   Globe,
@@ -13,11 +15,14 @@ import {
   Moon,
   Printer,
   Receipt,
+  ShieldAlert,
+  ShieldCheck,
   Sun,
   Video,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { BrandLogo } from './BrandLogo';
+import { PrivacyPolicyModal } from './edu/PrivacyPolicyView';
 import { ClassroomBrainPanel } from './edu/ClassroomBrainPanel';
 import { ParentConnectMessages } from './edu/ParentConnectMessages';
 import { ReportCardsCertificatesPanel } from './edu/ReportCardsCertificatesPanel';
@@ -95,6 +100,16 @@ interface ParentReportData {
     feedback: string;
     submittedAt: number | null;
   }[];
+  parentReviewStatus?: {
+    lastReviewedAt: number | null;
+    studentSuspensionReason: string;
+    activeWarnings: {
+      id: string;
+      warningMessage: string;
+      createdByRole: string;
+      createdAt: number;
+    }[];
+  };
 }
 
 type ParentTab =
@@ -120,14 +135,47 @@ export const ParentDashboard: React.FC<ParentDashboardProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [acking, setAcking] = useState(false);
+  const [ackBanner, setAckBanner] = useState('');
+  const [showPrivacy, setShowPrivacy] = useState(false);
+
+  const loadReport = async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<ParentReportData>('/api/parent/report');
+      setReport(res);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load student report.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    setLoading(true);
-    apiFetch<ParentReportData>('/api/parent/report')
-      .then((res) => setReport(res))
-      .catch((err: any) => setError(err?.message || 'Unable to load student report.'))
-      .finally(() => setLoading(false));
+    void loadReport();
   }, []);
+
+  const handleAcknowledgeReport = async () => {
+    setAcking(true);
+    setAckBanner('');
+    setError('');
+    try {
+      await apiFetch('/api/governance/parent-report/acknowledge', {
+        method: 'POST',
+        body: JSON.stringify({
+          note: 'Parent confirmed review of student academic report.',
+        }),
+      });
+      setAckBanner(
+        'Report review confirmed! Institute Admin and Founder records have been updated.'
+      );
+      await loadReport();
+    } catch (err: any) {
+      setError(err?.message || 'Could not confirm report review.');
+    } finally {
+      setAcking(false);
+    }
+  };
 
   const navItems: AdaptiveNavItem<ParentTab>[] = [
     { id: 'overview', label: 'Student Report Summary', shortLabel: 'Summary', icon: FileBarChart2 },
@@ -166,15 +214,26 @@ export const ParentDashboard: React.FC<ParentDashboardProps> = ({
       onSelectTab={setTab}
       headerSubtitle={`Viewing academic report for ${report?.student.name || user.studentName || 'Student'}`}
       headerExtra={
-        <button
-          type="button"
-          onClick={() => window.print()}
-          title="Print Report"
-          className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          <Printer className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Print</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowPrivacy(true)}
+            title="Privacy Policy"
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+            <span className="hidden md:inline">Privacy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            title="Print Report"
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Print</span>
+          </button>
+        </div>
       }
       sidebarFooter={
         <div>
@@ -264,11 +323,120 @@ export const ParentDashboard: React.FC<ParentDashboardProps> = ({
                 </div>
                 <div className="text-right text-xs text-slate-500">
                   <p>Generated on {new Date().toLocaleDateString()}</p>
-                  <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                  <p
+                    className={`font-medium ${
+                      report.student.status === 'suspended'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
                     Account Status: {report.student.status}
                   </p>
                 </div>
               </div>
+
+              {/* Parent Report Check Compliance & Suspension Warning Banner */}
+              {ackBanner && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>{ackBanner}</span>
+                </div>
+              )}
+
+              {report.student.status === 'suspended' && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+                      <div>
+                        <p className="text-sm font-bold">
+                          Student ID Suspended — Parent Review Required
+                        </p>
+                        <p className="mt-1 leading-relaxed">
+                          {report.parentReviewStatus?.studentSuspensionReason ||
+                            'This student account is currently suspended because academic reports were not checked by parents/guardians or due to an administrative review.'}
+                        </p>
+                        <p className="mt-1 text-[11px] opacity-80">
+                          Confirm your report review below and contact your Institute Admin or Founder to restore student login access.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAcknowledgeReport}
+                      disabled={acking}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {acking ? 'Confirming...' : 'Confirm Report Reviewed'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(report.parentReviewStatus?.activeWarnings?.length || 0) > 0 ? (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <p className="text-sm font-bold">
+                          Action Required: Student ID Suspension Warning
+                        </p>
+                        <div className="mt-1.5 space-y-1.5">
+                          {report.parentReviewStatus!.activeWarnings.map((w) => (
+                            <p key={w.id} className="leading-relaxed">
+                              {w.warningMessage}{' '}
+                              <span className="text-[11px] opacity-75">
+                                ({new Date(w.createdAt).toLocaleString()})
+                              </span>
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAcknowledgeReport}
+                      disabled={acking}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {acking ? 'Confirming...' : 'Confirm & Clear Warning'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                    <CheckCircle2
+                      className={`h-4 w-4 ${
+                        report.parentReviewStatus?.lastReviewedAt
+                          ? 'text-emerald-600'
+                          : 'text-amber-500'
+                      }`}
+                    />
+                    <span>
+                      {report.parentReviewStatus?.lastReviewedAt
+                        ? `Last Parent Report Confirmation: ${new Date(
+                            report.parentReviewStatus.lastReviewedAt
+                          ).toLocaleString()}`
+                        : 'Parents must confirm review of student reports regularly to prevent Student ID suspension warnings.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAcknowledgeReport}
+                    disabled={acking}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {acking ? 'Saving...' : 'Confirm Report Reviewed'}
+                  </button>
+                </div>
+              )}
+
+              <PrivacyPolicyModal open={showPrivacy} onClose={() => setShowPrivacy(false)} />
 
               {/* KPI Summary Row */}
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

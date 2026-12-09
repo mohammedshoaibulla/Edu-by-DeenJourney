@@ -219,7 +219,7 @@ export const FormBuilder: React.FC = () => {
 
   const exportSubmissionsCsv = () => {
     downloadCsvFile(
-      `deskboard-form-submissions.csv`,
+      `edu-by-deenjourney-form-submissions.csv`,
       ['Date', 'Form', 'Applicant', 'Email', 'Status', 'Answers', 'Reviewer Notes'],
       visibleSubmissions.map((s) => [
         new Date(s.createdAt).toLocaleString(),

@@ -14,10 +14,13 @@ import {
   Copy,
   ExternalLink,
   Film,
+  Flag,
   FlaskConical,
+  FolderOpen,
   Globe,
   GraduationCap,
   HelpCircle,
+  IdCard,
   KeyRound,
   LogOut,
   Moon,
@@ -26,6 +29,7 @@ import {
   Presentation,
   Receipt,
   RefreshCw,
+  ShieldCheck,
   Sun,
   Trophy,
   Video,
@@ -49,6 +53,10 @@ import { VirtualScienceLab } from './edu/VirtualScienceLab';
 import { SmartTimetablePanel } from './edu/SmartTimetablePanel';
 import { ReportCardsCertificatesPanel } from './edu/ReportCardsCertificatesPanel';
 import { FeeManagementPanel } from './edu/FeeManagementPanel';
+import { ConductGovernancePanel } from './edu/ConductGovernancePanel';
+import { PrivacyPolicyContent } from './edu/PrivacyPolicyView';
+import { ClassroomResourcesPanel } from './edu/ClassroomResourcesPanel';
+import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
 import {
   DashboardSearchBar,
   matchesSearchQuery,
@@ -69,6 +77,8 @@ interface StudentDashboardProps {
 
 type StudentTab =
   | 'classes'
+  | 'id_card'
+  | 'resources'
   | 'timetable'
   | 'explain_ppt'
   | 'science_lab'
@@ -82,6 +92,8 @@ type StudentTab =
   | 'attendance'
   | 'fees'
   | 'recordings'
+  | 'conduct'
+  | 'privacy_policy'
   | 'offline';
 
 export const StudentDashboard: React.FC<StudentDashboardProps> = ({
@@ -178,6 +190,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const navItems: AdaptiveNavItem<StudentTab>[] = [
     { id: 'classes', label: 'My Classrooms', shortLabel: 'Classes', icon: Video },
+    { id: 'id_card', label: 'My Student ID Card', shortLabel: 'ID Card', icon: IdCard },
+    { id: 'resources', label: 'Learning Resources', shortLabel: 'Resources', icon: FolderOpen },
     { id: 'timetable', label: 'Smart Timetable', shortLabel: 'Schedule', icon: CalendarClock },
     { id: 'explain_ppt', label: 'Explain PPT & PDF', shortLabel: 'PPT / PDF', icon: Presentation },
     { id: 'science_lab', label: 'Virtual Science Lab', shortLabel: 'Lab', icon: FlaskConical },
@@ -191,7 +205,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     { id: 'attendance', label: 'My Attendance', shortLabel: 'Attend', icon: CalendarCheck },
     { id: 'fees', label: 'Fees & Receipts', shortLabel: 'Fees', icon: Receipt },
     { id: 'recordings', label: 'Recordings & Notes', shortLabel: 'Videos', icon: Film },
-    { id: 'offline', label: 'Offline & Privacy', shortLabel: 'Offline', icon: CloudOff },
+    { id: 'conduct', label: 'Report Conduct Issue', shortLabel: 'Report', icon: Flag },
+    { id: 'privacy_policy', label: 'Privacy Policy', shortLabel: 'Privacy', icon: ShieldCheck },
+    { id: 'offline', label: 'Offline & Audit', shortLabel: 'Offline', icon: CloudOff },
   ];
 
   return (
@@ -471,6 +487,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
           )}
 
+          {tab === 'resources' && (
+            <ClassroomResourcesPanel
+              variant="library"
+              classrooms={classrooms}
+              canManage={false}
+            />
+          )}
+
+          {tab === 'id_card' && <AdminBillingCredentialsStudio mode="student" />}
+
           {tab === 'explain_ppt' && <PptExplainerStudio userUid={user.id} />}
 
           {tab === 'timetable' && (
@@ -504,6 +530,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           )}
 
           {tab === 'arena' && <LiveLearningArena user={user} classrooms={classrooms} />}
+
+          {tab === 'conduct' && <ConductGovernancePanel mode="student" />}
+
+          {tab === 'privacy_policy' && <PrivacyPolicyContent />}
 
           {tab === 'offline' && (
             <div className="space-y-8">
