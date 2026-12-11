@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Award, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { BRAND_LOGO_SRC, BRAND_NAME, BRAND_TAGLINE } from '../BrandLogo';
+import { CertificateQrCode } from './CertificateQrCode';
 
 export interface InstitutionPlanBill {
   id: string;
@@ -61,7 +62,7 @@ export interface OfficialIdCard {
   cardNo: string;
   verificationCode: string;
   userId: string;
-  cardRole: 'student' | 'teacher';
+  cardRole: 'student' | 'teacher' | 'institute';
   holderName: string;
   holderEmail: string;
   photoUrl: string;
@@ -74,9 +75,27 @@ export interface OfficialIdCard {
   validFrom: string;
   validUntil: string;
   status: 'active' | 'revoked';
+  isValid?: boolean;
+  invalidationReason?: string;
+  invalidatedAt?: number | null;
   issuedByUid: string;
   issuedByName: string;
   issuedAt: number;
+}
+
+export interface InstitutionRegistrationLetter {
+  letterNo: string;
+  trackingId: string;
+  instituteName: string;
+  adminName: string;
+  adminEmail: string;
+  phone: string;
+  address: string;
+  plan: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason: string;
+  submittedAt: number;
+  reviewedAt: number | null;
 }
 
 const CURRENCY_SYMBOL: Record<string, string> = {
@@ -452,7 +471,7 @@ export const InstitutionCertificateDocument: React.FC<{ cert: InstitutionCertifi
             </div>
           </div>
 
-          {/* Seal & Founder Authorized Signature */}
+          {/* Seal, Verification QR Code & Founder Authorized Signature */}
           <div className="mt-8 flex flex-wrap items-end justify-between gap-6">
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -466,11 +485,18 @@ export const InstitutionCertificateDocument: React.FC<{ cert: InstitutionCertifi
               </p>
             </div>
 
-            <div className="flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-amber-600 bg-amber-50/70 text-center">
-              <Award className="h-6 w-6 text-amber-700" />
-              <span className="mt-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-amber-900">
-                Verified
-              </span>
+            <div className="flex items-center gap-4">
+              <div className="flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-amber-600 bg-amber-50/70 text-center">
+                <Award className="h-6 w-6 text-amber-700" />
+                <span className="mt-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-amber-900">
+                  Verified
+                </span>
+              </div>
+              <CertificateQrCode
+                code={cert.certNo || cert.verificationCode}
+                size={76}
+                caption="Scan to Verify"
+              />
             </div>
 
             <div className="text-right">
@@ -490,17 +516,35 @@ export const InstitutionCertificateDocument: React.FC<{ cert: InstitutionCertifi
 };
 
 // =========================================================================
-// 3. PRINTABLE OFFICIAL APP ID CARD (Student ID Card & Teacher ID Card)
+// 3. PRINTABLE OFFICIAL APP PHOTO ID CARD (Student & Teacher ID Card)
 // =========================================================================
 export const OfficialIdCardDocument: React.FC<{ card: OfficialIdCard }> = ({ card }) => {
   const [photoError, setPhotoError] = useState(false);
+  const isInstitute = card.cardRole === 'institute';
   const isTeacher = card.cardRole === 'teacher';
+  const isInvalid = card.status === 'revoked' || card.isValid === false;
   const showPhoto = Boolean(card.photoUrl) && !photoError;
 
-  const headerBg = isTeacher ? 'bg-slate-900 text-white' : 'bg-blue-900 text-white';
-  const roleBand = isTeacher
+  const headerBg = isInvalid
+    ? 'bg-red-950 text-white'
+    : isInstitute
+    ? 'bg-emerald-950 text-white'
+    : isTeacher
+    ? 'bg-slate-900 text-white'
+    : 'bg-blue-900 text-white';
+  const roleBand = isInvalid
+    ? 'bg-red-600 text-white'
+    : isInstitute
+    ? 'bg-emerald-400 text-slate-950'
+    : isTeacher
     ? 'bg-amber-500 text-slate-950'
     : 'bg-sky-400 text-slate-950';
+
+  const roleStripTitle = isInstitute
+    ? 'Official Institution Photo ID'
+    : isTeacher
+    ? 'Official Teacher Photo ID'
+    : 'Official Student Photo ID';
 
   return (
     <div className="mx-auto w-full max-w-[440px] overflow-hidden rounded-2xl border-2 border-slate-900 bg-white text-slate-900 shadow-md print:shadow-none">
@@ -522,33 +566,43 @@ export const OfficialIdCardDocument: React.FC<{ card: OfficialIdCard }> = ({ car
         </span>
       </div>
 
-      {/* Role Strip */}
+      {/* Role & Live Validity Strip */}
       <div className={`flex items-center justify-between px-5 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] ${roleBand}`}>
-        <span>{isTeacher ? 'Official Teacher ID Card' : 'Official Student ID Card'}</span>
-        <span className="font-mono text-[10px]">{card.status === 'active' ? 'ACTIVE' : 'REVOKED'}</span>
+        <span>{roleStripTitle}</span>
+        <span className="font-mono text-[10px]">{isInvalid ? 'INVALID' : 'VALID'}</span>
       </div>
 
       {/* Holder Photo & Core Identity */}
       <div className="p-5">
-        {card.status === 'revoked' && (
-          <div className="mb-3 rounded border border-red-300 bg-red-50 px-3 py-1.5 text-center font-mono text-[11px] font-bold uppercase text-red-700">
-            This ID Card has been revoked by Admin
+        {isInvalid && (
+          <div className="mb-3.5 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-center text-[11px] text-red-800">
+            <p className="font-mono font-extrabold uppercase tracking-wider text-red-700">
+              INVALID / REVOKED ID CARD
+            </p>
+            <p className="mt-0.5 font-medium">
+              {card.invalidationReason || 'This ID Card has been invalidated by administration.'}
+            </p>
           </div>
         )}
 
         <div className="flex items-center gap-4">
-          <div className="flex h-24 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border-2 border-slate-200 bg-slate-100">
+          <div className="relative flex h-28 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border-2 border-slate-300 bg-slate-100 shadow-inner">
             {showPhoto ? (
               <img
                 src={card.photoUrl}
                 alt={card.holderName}
                 onError={() => setPhotoError(true)}
-                className="h-full w-full object-cover"
+                className={`h-full w-full object-cover ${isInvalid ? 'grayscale opacity-75' : ''}`}
               />
             ) : (
-              <span className="font-display text-2xl font-bold text-slate-600">
-                {getInitials(card.holderName)}
-              </span>
+              <div className="flex flex-col items-center justify-center text-center">
+                <span className="font-display text-2xl font-bold text-slate-600">
+                  {getInitials(card.holderName)}
+                </span>
+                <span className="mt-0.5 text-[9px] font-medium uppercase tracking-wider text-slate-400">
+                  No Photo
+                </span>
+              </div>
             )}
           </div>
 
@@ -557,10 +611,20 @@ export const OfficialIdCardDocument: React.FC<{ card: OfficialIdCard }> = ({ car
               {card.holderName}
             </h3>
             <p className="mt-0.5 truncate text-xs font-semibold text-blue-800">
-              {card.designationOrRoll || (isTeacher ? 'Verified Educator' : 'Enrolled Student')}
+              {card.designationOrRoll ||
+                (isInstitute
+                  ? 'Institution Admin / Principal'
+                  : isTeacher
+                  ? 'Verified Educator'
+                  : 'Enrolled Student')}
             </p>
             <p className="mt-0.5 truncate text-xs text-slate-600">
-              {card.departmentOrGrade || (isTeacher ? 'Academic Faculty' : 'Student Member')}
+              {card.departmentOrGrade ||
+                (isInstitute
+                  ? 'Verified Partner Institution'
+                  : isTeacher
+                  ? 'Academic Faculty'
+                  : 'Student Member')}
             </p>
             <p className="mt-1.5 truncate text-[11px] font-medium text-slate-500">
               {card.instituteName}
@@ -584,12 +648,14 @@ export const OfficialIdCardDocument: React.FC<{ card: OfficialIdCard }> = ({ car
               {card.verificationCode}
             </p>
           </div>
-          <div className="col-span-2">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              Registered Email
-            </p>
-            <p className="mt-0.5 truncate text-slate-800">{card.holderEmail || '—'}</p>
-          </div>
+          {card.holderEmail && (
+            <div className="col-span-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Registered Email
+              </p>
+              <p className="mt-0.5 truncate text-slate-800">{card.holderEmail}</p>
+            </div>
+          )}
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
               Valid Period
@@ -602,8 +668,12 @@ export const OfficialIdCardDocument: React.FC<{ card: OfficialIdCard }> = ({ car
             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
               {card.bloodGroup ? 'Blood Group' : 'Card Status'}
             </p>
-            <p className="mt-0.5 font-mono text-[11px] font-semibold text-slate-900">
-              {card.bloodGroup || (card.status === 'active' ? 'Verified Active' : 'Revoked')}
+            <p
+              className={`mt-0.5 font-mono text-[11px] font-semibold ${
+                isInvalid ? 'text-red-700' : 'text-emerald-700'
+              }`}
+            >
+              {card.bloodGroup || (isInvalid ? 'INVALID' : 'Verified Active')}
             </p>
           </div>
           {card.emergencyContact && (
@@ -632,6 +702,169 @@ export const OfficialIdCardDocument: React.FC<{ card: OfficialIdCard }> = ({ car
               Authorized Signatory
             </p>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// =========================================================================
+// 4. PRINTABLE INSTITUTION REGISTRATION LETTER (Shown on Tracking Page)
+// =========================================================================
+export const InstitutionRegistrationLetterDocument: React.FC<{
+  letter: InstitutionRegistrationLetter;
+}> = ({ letter }) => {
+  const statusStyles =
+    letter.status === 'approved'
+      ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+      : letter.status === 'rejected'
+      ? 'border-red-600 bg-red-50 text-red-800'
+      : 'border-amber-600 bg-amber-50 text-amber-800';
+
+  const statusHeadline =
+    letter.status === 'approved'
+      ? 'APPROVED & REGISTERED'
+      : letter.status === 'rejected'
+      ? 'REGISTRATION REJECTED'
+      : 'PENDING FOUNDER VERIFICATION';
+
+  return (
+    <div className="mx-auto w-full max-w-[780px] rounded-xl border border-slate-200 bg-white p-7 text-slate-900 shadow-sm sm:p-10 print:rounded-none print:border-0 print:p-2 print:shadow-none">
+      {/* Letterhead */}
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-slate-900 pb-5">
+        <div className="space-y-1.5">
+          <SafeLogoMark className="h-12" />
+          <p className="text-xs font-medium text-slate-500">{BRAND_TAGLINE}</p>
+          <p className="text-[11px] text-slate-500">
+            Official Institution Registration &amp; Verification Registry
+          </p>
+        </div>
+        <div className="text-left sm:text-right">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">
+            Registration Letter Ref.
+          </p>
+          <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-900">
+            {letter.letterNo}
+          </p>
+          <p className="mt-0.5 font-mono text-xs text-slate-600">
+            Tracking ID: <span className="font-semibold text-slate-900">{letter.trackingId}</span>
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Date: {formatDisplayDate(letter.submittedAt)}
+          </p>
+        </div>
+      </div>
+
+      {/* Status Stamp */}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-lg font-bold text-slate-900">
+          Official Institution Registration Letter
+        </h2>
+        <span
+          className={`inline-block border px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider ${statusStyles}`}
+        >
+          {statusHeadline}
+        </span>
+      </div>
+
+      {/* Letter Body */}
+      <div className="mt-5 space-y-3.5 text-sm leading-relaxed text-slate-700">
+        <p>
+          To: <strong className="text-slate-900">{letter.adminName}</strong> (Institution Admin),{' '}
+          <strong className="text-slate-900">{letter.instituteName}</strong>
+        </p>
+        <p>
+          This official letter confirms that <strong className="text-slate-900">{letter.instituteName}</strong>{' '}
+          submitted an institutional onboarding and verification request on{' '}
+          <strong className="text-slate-900">{BRAND_NAME}</strong> on{' '}
+          <span className="font-mono font-medium text-slate-900">
+            {formatDisplayDate(letter.submittedAt)}
+          </span>{' '}
+          under Tracking Reference{' '}
+          <span className="font-mono font-semibold text-slate-900">{letter.trackingId}</span>.
+        </p>
+
+        {letter.status === 'approved' && (
+          <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-900">
+            <strong>Approval Confirmed:</strong> Your institution registration has been reviewed and{' '}
+            <strong>APPROVED</strong> by the Platform Founder. Your Institute Admin portal is now active,
+            and you may onboard teachers, students, fee collectors, and request official plan certificates.
+          </p>
+        )}
+
+        {letter.status === 'pending' && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900">
+            <strong>Verification In Progress:</strong> Your registration is currently queued for Platform
+            Founder verification. Once approved, your account status will update to Approved and your
+            Official Founder Certificate will be available on this tracking page.
+          </p>
+        )}
+
+        {letter.status === 'rejected' && (
+          <div className="rounded-lg border border-red-200 bg-red-50/80 p-3.5 text-xs text-red-900">
+            <p className="font-bold uppercase tracking-wider text-red-800">
+              Application Rejected — Reason Provided
+            </p>
+            <p className="mt-1 leading-relaxed">
+              {letter.rejectionReason ||
+                'Your institution registration could not be approved. Please verify your submitted institution ID and contact support.'}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Submitted Institution Details Grid */}
+      <div className="mt-6 grid grid-cols-2 gap-4 border-y border-slate-200 py-4 text-xs sm:grid-cols-3">
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Institution Name
+          </p>
+          <p className="mt-1 font-semibold text-slate-900">{letter.instituteName}</p>
+        </div>
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Admin / Principal
+          </p>
+          <p className="mt-1 font-semibold text-slate-900">{letter.adminName}</p>
+        </div>
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Registered Email
+          </p>
+          <p className="mt-1 truncate text-slate-800">{letter.adminEmail}</p>
+        </div>
+        {letter.phone && (
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Contact Phone
+            </p>
+            <p className="mt-1 font-mono text-slate-800">{letter.phone}</p>
+          </div>
+        )}
+        {letter.address && (
+          <div className="sm:col-span-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Campus Address
+            </p>
+            <p className="mt-1 text-slate-800">{letter.address}</p>
+          </div>
+        )}
+      </div>
+
+      {/* Footer */}
+      <div className="mt-7 flex flex-wrap items-end justify-between gap-4">
+        <div className="text-[11px] text-slate-500">
+          <p className="font-semibold text-slate-700">{BRAND_NAME} Onboarding Desk</p>
+          <p>Protected by Tracking ID + Password Verification.</p>
+        </div>
+        <div className="text-right">
+          <p className="font-display text-sm font-bold italic text-slate-900">
+            Founder &amp; Platform Registry
+          </p>
+          <div className="mt-1 h-px w-44 bg-slate-400" />
+          <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            {BRAND_NAME}
+          </p>
         </div>
       </div>
     </div>

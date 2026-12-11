@@ -16,6 +16,7 @@ import {
   generateUniqueTrackingId,
   recordTimelineEvent,
   logApprovalTransition,
+  invalidateUserIdCards,
   writeAuditLog,
 } from './server/database';
 import {
@@ -41,7 +42,16 @@ import { pptRouter } from './server/pptRoutes';
 import { suiteRouter } from './server/suiteRoutes';
 import { governanceRouter } from './server/governanceRoutes';
 import { hiringRouter } from './server/hiringRoutes';
-import { billingCredentialsRouter } from './server/billingCredentialsRoutes';
+import {
+  cmsAndScholarshipRouter,
+  getStoredTrialDemoSlots,
+} from './server/cmsAndScholarshipRoutes';
+import {
+  billingCredentialsRouter,
+  ensureInstituteWelcomeCredentials,
+  evaluateOfficialIdCardStatus,
+  serializeIdCard,
+} from './server/billingCredentialsRoutes';
 import { ensureDemoTestingDataset } from './server/seedDemo';
 import {
   enforceRoleDataFilter,
@@ -173,6 +183,10 @@ function serializeClassroom(row: any) {
     ownerUid: row.owner_uid,
     hostName: row.host_name,
     instituteId: row.institute_id || null,
+    classMode: row.class_mode === 'offline' ? 'offline' : 'online',
+    roomLocation: row.room_location || '',
+    batchTiming: row.batch_timing || '',
+    smartBoardMode: row.smart_board_mode !== undefined ? Boolean(row.smart_board_mode) : true,
     scheduledAt: row.scheduled_at ? Number(row.scheduled_at) : null,
     meetUri: row.meet_uri || '',
     meetSpaceName: row.meet_space_name || '',
@@ -558,10 +572,9 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (IS_PROD) {
-      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
   });
   app.use(express.json({ limit: '25mb' }));
@@ -572,6 +585,7 @@ async function startServer() {
 
   const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'auth' });
   const publicSubmitLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: 'pub_sub' });
+  const uploadRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'upload' });
 
   // Mount Gemini AI Routes, Advanced AI Education System Routes & Explain PPT Routes
   // Every authenticated dashboard router runs through enforceRoleDataFilter to prevent
@@ -583,6 +597,7 @@ async function startServer() {
   app.use('/api/governance', enforceRoleDataFilter(), governanceRouter);
   app.use('/api/hiring', enforceRoleDataFilter({ allowOwnHiringOffer: true }), hiringRouter);
   app.use('/api/billing-credentials', enforceRoleDataFilter(), billingCredentialsRouter);
+  app.use('/api', cmsAndScholarshipRouter);
 
   // =========================================================================
   // SECURE FILE SERVING (Path-confined inside UPLOADS_DIR)
@@ -594,6 +609,7 @@ async function startServer() {
       return res.status(404).json({ error: 'File not found.' });
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     const ext = path.extname(rawName).toLowerCase();
     const inlineSafe = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.txt']);
     if (!inlineSafe.has(ext) || req.query.download === '1') {
@@ -602,7 +618,7 @@ async function startServer() {
     return res.sendFile(fullPath);
   });
 
-  app.post('/api/uploads', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/uploads', requireAuth, uploadRateLimiter, (req: AuthedRequest, res) => {
     if (req.authUser?.role === 'parent') {
       return res.status(403).json({ error: 'Parent accounts have read-only report access.' });
     }
@@ -628,6 +644,7 @@ async function startServer() {
       return res.status(404).json({ error: 'Verification document not found.' });
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Cache-Control', 'private, max-age=300');
     return res.sendFile(fullPath);
   });
@@ -780,6 +797,10 @@ async function startServer() {
       instituteName = '',
       phone = '',
       address = '',
+      teachingMode = 'both',
+      campusRooms = '',
+      campusTimings = '',
+      smartBoardEnabled = true,
       instituteId = null,
       requestedInstituteId = null,
       requestedInstituteName = '',
@@ -797,6 +818,15 @@ async function startServer() {
     if (!['institute', 'teacher', 'student'].includes(cleanRole)) {
       return res.status(400).json({ error: 'Invalid registration role.' });
     }
+    const cleanTeachingMode: 'online' | 'offline' | 'both' = ['online', 'offline', 'both'].includes(
+      String(teachingMode)
+    )
+      ? (String(teachingMode) as 'online' | 'offline' | 'both')
+      : 'both';
+    const cleanCampusRooms = String(campusRooms || '').trim().slice(0, 240);
+    const cleanCampusTimings = String(campusTimings || '').trim().slice(0, 120);
+    const cleanSmartBoardEnabled = smartBoardEnabled !== false ? 1 : 0;
+
     if (!acceptedPrivacyPolicy) {
       return res.status(400).json({
         error: 'You must read and accept the EDU by DeenJourney Privacy Policy & Conduct Rules before registering.',
@@ -809,6 +839,16 @@ async function startServer() {
       return res
         .status(400)
         .json({ error: 'Name, valid email, and password (min 6 characters) are required.' });
+    }
+    if (
+      cleanRole === 'institute' &&
+      (cleanTeachingMode === 'offline' || cleanTeachingMode === 'both') &&
+      (!String(address || '').trim() || !String(phone || '').trim())
+    ) {
+      return res.status(400).json({
+        error:
+          'Physical Campus Address and Contact Phone are required for Offline or Hybrid (Online + Offline) institutions.',
+      });
     }
 
     // Required verification documents:
@@ -877,8 +917,11 @@ async function startServer() {
         reqInstId = instId;
         reqInstName = cleanInstName;
         db.prepare(
-          `INSERT INTO institutes (id, name, admin_user_id, admin_name, admin_email, phone, address, plan, ai_daily_limit, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'free', 100, 'pending', ?)`
+          `INSERT INTO institutes (
+            id, name, admin_user_id, admin_name, admin_email, phone, address,
+            teaching_mode, campus_rooms, campus_timings, smart_board_enabled,
+            plan, ai_daily_limit, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'free', 100, 'pending', ?)`
         ).run(
           instId,
           cleanInstName,
@@ -887,6 +930,10 @@ async function startServer() {
           cleanEmail,
           String(phone || '').slice(0, 40),
           String(address || '').slice(0, 240),
+          cleanTeachingMode,
+          cleanCampusRooms,
+          cleanCampusTimings,
+          cleanSmartBoardEnabled,
           now
         );
       } else {
@@ -1259,6 +1306,11 @@ async function startServer() {
       db.prepare('UPDATE users SET parent_access_key = ? WHERE id = ?').run(parentKey, user.id);
     }
 
+    let welcomeCredentials: ReturnType<typeof ensureInstituteWelcomeCredentials> | null = null;
+    if (user.role === 'institute' && user.institute_id) {
+      welcomeCredentials = ensureInstituteWelcomeCredentials(user.institute_id);
+    }
+
     const token = signSessionToken({
       uid: user.id,
       role: user.role,
@@ -1279,18 +1331,283 @@ async function startServer() {
         status: user.status,
         createdAt: Number(user.created_at),
       },
+      ...(welcomeCredentials
+        ? {
+            welcomeCredentials: {
+              certificate: welcomeCredentials.certificate,
+              idCard: welcomeCredentials.idCard,
+              newlyIssued: welcomeCredentials.createdCertificate || welcomeCredentials.createdIdCard,
+            },
+          }
+        : {}),
+    });
+  });
+
+  // =========================================================================
+  // ACCOUNT SELF-DEACTIVATION (Automatically invalidates Student/Teacher ID Card)
+  // =========================================================================
+  app.post('/api/auth/deactivate-account', requireRole('student', 'teacher'), (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    const { password = '', reason = '' } = req.body || {};
+    const cleanPassword = String(password || '');
+    if (!cleanPassword) {
+      return res.status(400).json({ error: 'Please enter your current password to confirm account deactivation.' });
+    }
+    const row: any = db.prepare('SELECT id, password_hash, role, name, institute_id FROM users WHERE id = ?').get(u.uid);
+    if (!row || !verifyPassword(cleanPassword, row.password_hash)) {
+      return res.status(401).json({ error: 'Incorrect password. Account deactivation cancelled.' });
+    }
+
+    const cleanReason =
+      String(reason || '').trim().slice(0, 220) ||
+      `Account self-deactivated by ${row.role}`;
+
+    db.prepare("UPDATE users SET status = 'suspended', suspension_reason = ? WHERE id = ?").run(
+      cleanReason,
+      u.uid
+    );
+    const invalidatedCount = invalidateUserIdCards(
+      u.uid,
+      `Account deactivated by ${row.role}: ${cleanReason}`
+    );
+
+    writeAuditLog(
+      u.uid,
+      u.role,
+      'account_self_deactivated',
+      'user',
+      u.uid,
+      JSON.stringify({ reason: cleanReason, invalidatedCards: invalidatedCount })
+    );
+
+    return res.json({
+      ok: true,
+      invalidatedCards: invalidatedCount,
+      message: 'Your account has been deactivated and your Official App ID Card is now marked INVALID.',
+    });
+  });
+
+  // =========================================================================
+  // PUBLIC OFFICIAL ID CARD VERIFICATION (Rate-limited, privacy-safe)
+  // =========================================================================
+  app.post('/api/public/verify-id-card', authRateLimiter, (req, res) => {
+    const rawQuery = String(req.body?.query || req.body?.cardNo || '').trim().toUpperCase();
+    if (!rawQuery || rawQuery.length > 40 || !/^[A-Z0-9-]+$/.test(rawQuery)) {
+      return res.status(400).json({
+        error: 'Enter a valid ID Card Number (e.g. EDU-STU-2026-0501) or Verification Code (e.g. IDV-STU501).',
+      });
+    }
+
+    const row: any = db
+      .prepare(
+        `SELECT * FROM official_id_cards
+         WHERE UPPER(card_no) = ? OR UPPER(verification_code) = ?
+         LIMIT 1`
+      )
+      .get(rawQuery, rawQuery);
+
+    if (!row) {
+      return res.status(404).json({
+        found: false,
+        isValid: false,
+        error: 'No official EDU by DeenJourney ID Card matches that Card Number or Verification Code.',
+      });
+    }
+
+    const evalResult = evaluateOfficialIdCardStatus(row);
+    // Sync DB status if user was deactivated/removed so admin dashboards stay consistent
+    if (!evalResult.isValid && row.status === 'active') {
+      db.prepare(
+        "UPDATE official_id_cards SET status = 'revoked', invalidation_reason = ?, invalidated_at = ? WHERE id = ?"
+      ).run(evalResult.invalidationReason, Date.now(), row.id);
+    }
+
+    // Privacy-safe public verification projection (no private email or emergency phone)
+    return res.json({
+      found: true,
+      isValid: evalResult.isValid,
+      statusLabel: evalResult.isValid ? 'VALID & VERIFIED' : 'INVALID / REVOKED',
+      invalidationReason: evalResult.invalidationReason,
+      verifiedAt: Date.now(),
+      card: {
+        id: row.id,
+        cardNo: row.card_no,
+        verificationCode: row.verification_code,
+        userId: row.user_id,
+        cardRole: row.card_role,
+        holderName: row.holder_name,
+        holderEmail: '',
+        photoUrl: row.photo_url || '',
+        instituteId: row.institute_id || null,
+        instituteName: row.institute_name || 'EDU by DeenJourney',
+        departmentOrGrade: row.department_or_grade || '',
+        designationOrRoll: row.designation_or_roll || '',
+        emergencyContact: '',
+        bloodGroup: row.blood_group || '',
+        validFrom: row.valid_from || '',
+        validUntil: row.valid_until || '',
+        status: evalResult.effectiveStatus,
+        isValid: evalResult.isValid,
+        invalidationReason: evalResult.invalidationReason,
+        issuedByUid: row.issued_by_uid,
+        issuedByName: row.issued_by_name,
+        issuedAt: Number(row.issued_at),
+      },
+    });
+  });
+
+  // =========================================================================
+  // PUBLIC OFFICIAL CERTIFICATE VERIFICATION (Institution & Student Certs)
+  // =========================================================================
+  app.post('/api/public/verify-certificate', authRateLimiter, (req, res) => {
+    const rawQuery = String(req.body?.query || req.body?.certNo || '').trim().toUpperCase();
+    if (!rawQuery || rawQuery.length > 48 || !/^[A-Z0-9-]+$/.test(rawQuery)) {
+      return res.status(400).json({
+        error:
+          'Enter a valid Certificate Number (e.g. EDU-CERT-2026-4102) or Verification Code (e.g. VRF-ALN26X).',
+      });
+    }
+
+    // 1. Check Official Founder Institution Partner & Plan Certificates
+    const instCert: any = db
+      .prepare(
+        `SELECT * FROM institution_certificates
+         WHERE UPPER(cert_no) = ? OR UPPER(verification_code) = ?
+         LIMIT 1`
+      )
+      .get(rawQuery, rawQuery);
+
+    if (instCert) {
+      const instRow: any = db
+        .prepare('SELECT id, name, status FROM institutes WHERE id = ?')
+        .get(instCert.institute_id);
+
+      let isValid = true;
+      let invalidationReason = '';
+
+      if (instCert.status !== 'active') {
+        isValid = false;
+        invalidationReason = 'This institution certificate was revoked by Platform Admin.';
+      } else if (!instRow || instRow.status !== 'approved') {
+        isValid = false;
+        invalidationReason =
+          instRow?.status === 'rejected'
+            ? 'The certified institution is currently suspended or rejected.'
+            : 'The certified institution is currently inactive or pending approval.';
+      } else if (instCert.valid_until) {
+        const expMs = new Date(`${instCert.valid_until}T23:59:59Z`).getTime();
+        if (Number.isFinite(expMs) && expMs < Date.now()) {
+          isValid = false;
+          invalidationReason = `Certificate validity period expired on ${instCert.valid_until}.`;
+        }
+      }
+
+      // Privacy-safe projection (omits internal bill_id, UIDs, and billing amounts)
+      return res.json({
+        found: true,
+        certificateKind: 'institution',
+        isValid,
+        statusLabel: isValid
+          ? 'VALID & VERIFIED INSTITUTION CERTIFICATE'
+          : 'INVALID / REVOKED CERTIFICATE',
+        invalidationReason,
+        verifiedAt: Date.now(),
+        institutionCertificate: {
+          id: instCert.id,
+          certNo: instCert.cert_no,
+          verificationCode: instCert.verification_code,
+          instituteId: instCert.institute_id,
+          instituteName: instCert.institute_name,
+          principalName: instCert.principal_name || '',
+          instituteAddress: instCert.institute_address || '',
+          billId: null,
+          certificateTitle: instCert.certificate_title,
+          planName: instCert.plan_name,
+          summaryText: instCert.summary_text || '',
+          validFrom: instCert.valid_from || '',
+          validUntil: instCert.valid_until || '',
+          issuedByUid: '',
+          issuedByName: instCert.issued_by_name,
+          status: isValid ? 'active' : 'revoked',
+          issuedAt: Number(instCert.issued_at),
+        },
+      });
+    }
+
+    // 2. Check Student Academic / Course Completion Certificates
+    const studentCert: any = db
+      .prepare(
+        `SELECT * FROM certificates
+         WHERE UPPER(verification_code) = ? OR UPPER(id) = ?
+         LIMIT 1`
+      )
+      .get(rawQuery, rawQuery);
+
+    if (studentCert) {
+      const instRow: any = studentCert.institute_id
+        ? db
+            .prepare('SELECT id, name, status FROM institutes WHERE id = ?')
+            .get(studentCert.institute_id)
+        : null;
+
+      const isValid = !instRow || instRow.status !== 'rejected';
+      const invalidationReason = isValid
+        ? ''
+        : 'The issuing institution is currently suspended or rejected.';
+
+      return res.json({
+        found: true,
+        certificateKind: 'student',
+        isValid,
+        statusLabel: isValid
+          ? 'VALID & VERIFIED ACADEMIC CERTIFICATE'
+          : 'INVALID / SUSPENDED ISSUER CERTIFICATE',
+        invalidationReason,
+        verifiedAt: Date.now(),
+        studentCertificate: {
+          id: studentCert.id,
+          verificationCode: studentCert.verification_code,
+          studentName: studentCert.student_name,
+          instituteName: instRow?.name || 'EDU by DeenJourney',
+          title: studentCert.title,
+          category: studentCert.category || 'Course Completion',
+          description: studentCert.description || '',
+          issuedByName: studentCert.issued_by_name || 'Authorized Educator',
+          issuedAt: Number(studentCert.issued_at),
+        },
+      });
+    }
+
+    return res.status(404).json({
+      found: false,
+      isValid: false,
+      error:
+        'No official EDU by DeenJourney certificate matches that Certificate Number or Verification Code.',
     });
   });
 
   // =========================================================================
   // MULTI-STAGE LOGIN APPROVAL WORKFLOW (Teacher -> Institution -> Founder)
   // =========================================================================
-  // Public Self-Service Approval Tracking by Tracking ID (rate-limited, privacy-safe projection)
-  app.get('/api/approvals/track', authRateLimiter, (req, res) => {
-    const raw = String(req.query.trackingId || '').trim().toUpperCase();
+  // Require password verification on tracking lookups (reject unauthenticated GET)
+  app.get('/api/approvals/track', authRateLimiter, (_req, res) => {
+    return res.status(400).json({
+      error: 'Security check required: please enter both your Tracking ID and account password to view status, ID card details, and letters.',
+    });
+  });
+
+  // Secure Password-Protected Tracking Lookup (Tracking ID + Account Password)
+  app.post('/api/approvals/track', authRateLimiter, (req, res) => {
+    const raw = String(req.body?.trackingId || '').trim().toUpperCase();
+    const password = String(req.body?.password || '');
     if (!raw || raw.length > 32 || !/^[A-Z0-9-]+$/.test(raw)) {
       return res.status(400).json({
-        error: 'Please enter a valid Tracking ID (for example: TRK-TCHR-7K4M92 or OFR-2026-XXXXX).',
+        error: 'Please enter a valid Tracking ID (for example: TRK-INST-XXXXXX, TRK-TCHR-XXXXXX, TRK-STUD-XXXXXX, or OFR-2026-XXXXX).',
+      });
+    }
+    if (!password) {
+      return res.status(400).json({
+        error: 'Please enter your registered account password to securely unlock tracking details.',
       });
     }
 
@@ -1305,9 +1622,29 @@ async function startServer() {
         .get(raw);
 
       if (!offer) {
-        return res.status(404).json({
+        return res.status(401).json({
           error:
-            'No approval request or offer letter was found for that Tracking ID. Please double-check the code and try again.',
+            'Invalid Tracking ID or password. Please double-check both and try again.',
+        });
+      }
+
+      // Verify password against either the offered teacher or hiring institute admin
+      const offerTeacher: any = db
+        .prepare('SELECT password_hash FROM users WHERE id = ?')
+        .get(offer.teacher_user_id);
+      const offerInstAdmin: any = db
+        .prepare(
+          `SELECT u.password_hash FROM institutes i
+           JOIN users u ON u.id = i.admin_user_id
+           WHERE i.id = ?`
+        )
+        .get(offer.institute_id);
+      const validOfferPass =
+        (offerTeacher?.password_hash && verifyPassword(password, offerTeacher.password_hash)) ||
+        (offerInstAdmin?.password_hash && verifyPassword(password, offerInstAdmin.password_hash));
+      if (!validOfferPass) {
+        return res.status(401).json({
+          error: 'Invalid Tracking ID or password. Please verify your registered account password.',
         });
       }
 
@@ -1452,16 +1789,28 @@ async function startServer() {
     }
 
     const userRow: any = db
-      .prepare('SELECT status, institute_id FROM users WHERE id = ?')
+      .prepare('SELECT id, name, email, password_hash, status, institute_id, suspension_reason FROM users WHERE id = ?')
       .get(row.user_id);
 
+    if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+      return res.status(401).json({
+        error: 'Invalid Tracking ID or password. Please check your Tracking ID and account password.',
+      });
+    }
+
     let requestedInstituteStatus: 'pending' | 'approved' | 'rejected' | null = null;
+    let instFullRow: any = null;
     const effectiveInstId = row.requested_institute_id || userRow?.institute_id || null;
     if (effectiveInstId) {
-      const instRow: any = db
-        .prepare('SELECT status FROM institutes WHERE id = ?')
+      instFullRow = db
+        .prepare('SELECT * FROM institutes WHERE id = ?')
         .get(effectiveInstId);
-      if (instRow?.status) requestedInstituteStatus = instRow.status;
+      if (instFullRow?.status) requestedInstituteStatus = instFullRow.status;
+    } else if (row.role === 'institute') {
+      instFullRow = db
+        .prepare('SELECT * FROM institutes WHERE admin_user_id = ? LIMIT 1')
+        .get(row.user_id);
+      if (instFullRow?.status) requestedInstituteStatus = instFullRow.status;
     }
 
     const userActive = userRow?.status === 'active';
@@ -1478,15 +1827,130 @@ async function startServer() {
       statusSummary =
         requestedInstituteStatus && requestedInstituteStatus !== 'approved'
           ? `Your linked institution is currently ${requestedInstituteStatus}. Your account will activate once the Founder approves the institution.`
-          : 'Your account is currently suspended by an administrator.';
+          : userRow.suspension_reason
+          ? `Your account is currently inactive: ${userRow.suspension_reason}`
+          : 'Your account is currently suspended or deactivated.';
     } else {
       statusSummary = getPendingStageMessage(row.role, row);
     }
 
     const rejectionReason =
       row.current_stage === 'rejected'
-        ? String(row.founder_notes || row.institute_notes || row.teacher_notes || '').slice(0, 300)
+        ? String(row.founder_notes || row.institute_notes || row.teacher_notes || 'Application was not approved by the reviewer.').slice(0, 400)
+        : !userActive && userRow.suspension_reason
+        ? String(userRow.suspension_reason).slice(0, 400)
         : '';
+
+    // Official Photo ID Card status for Students, Teachers & Institutions
+    let officialIdCard: {
+      status: 'valid' | 'invalid' | 'not_issued';
+      invalidationReason: string;
+      card: ReturnType<typeof serializeIdCard> | null;
+    } | null = null;
+
+    // Official Institution Registration Letter & Founder Partner Certificate for Institutions
+    let institutionRegistrationLetter: {
+      letterNo: string;
+      trackingId: string;
+      instituteName: string;
+      adminName: string;
+      adminEmail: string;
+      phone: string;
+      address: string;
+      plan: string;
+      status: 'pending' | 'approved' | 'rejected';
+      rejectionReason: string;
+      submittedAt: number;
+      reviewedAt: number | null;
+    } | null = null;
+
+    let founderCertificate: any = null;
+
+    if (row.role === 'institute') {
+      const instStatus: 'pending' | 'approved' | 'rejected' =
+        row.current_stage === 'rejected' || requestedInstituteStatus === 'rejected'
+          ? 'rejected'
+          : accountActive
+          ? 'approved'
+          : 'pending';
+
+      const targetInstId = instFullRow?.id || effectiveInstId;
+      if (instStatus === 'approved' && targetInstId) {
+        ensureInstituteWelcomeCredentials(targetInstId);
+      }
+
+      institutionRegistrationLetter = {
+        letterNo: `EDU-REG-${String(row.tracking_id || '').slice(-6) || '000001'}`,
+        trackingId: row.tracking_id,
+        instituteName: instFullRow?.name || row.requested_institute_name || row.applicant_name,
+        adminName: instFullRow?.admin_name || row.applicant_name,
+        adminEmail: instFullRow?.admin_email || row.applicant_email,
+        phone: instFullRow?.phone || '',
+        address: instFullRow?.address || '',
+        plan: instFullRow?.plan || 'free',
+        status: instStatus,
+        rejectionReason,
+        submittedAt: Number(row.created_at),
+        reviewedAt: row.founder_approved_at ? Number(row.founder_approved_at) : null,
+      };
+
+      if (targetInstId) {
+        const certRow: any = db
+          .prepare(
+            'SELECT * FROM institution_certificates WHERE institute_id = ? ORDER BY issued_at DESC LIMIT 1'
+          )
+          .get(targetInstId);
+        if (certRow) {
+          founderCertificate = {
+            id: certRow.id,
+            certNo: certRow.cert_no,
+            verificationCode: certRow.verification_code,
+            instituteId: certRow.institute_id,
+            instituteName: certRow.institute_name,
+            principalName: certRow.principal_name || '',
+            instituteAddress: certRow.institute_address || '',
+            billId: certRow.bill_id || null,
+            certificateTitle: certRow.certificate_title,
+            planName: certRow.plan_name,
+            summaryText: certRow.summary_text || '',
+            validFrom: certRow.valid_from || '',
+            validUntil: certRow.valid_until || '',
+            issuedByUid: certRow.issued_by_uid,
+            issuedByName: certRow.issued_by_name,
+            status: certRow.status,
+            issuedAt: Number(certRow.issued_at),
+          };
+        }
+      }
+    }
+
+    if (row.role === 'student' || row.role === 'teacher' || row.role === 'institute') {
+      const cardRow: any = db
+        .prepare(
+          'SELECT * FROM official_id_cards WHERE user_id = ? ORDER BY issued_at DESC LIMIT 1'
+        )
+        .get(row.user_id);
+
+      if (cardRow) {
+        const serialized = serializeIdCard(cardRow);
+        officialIdCard = {
+          status: serialized.isValid ? 'valid' : 'invalid',
+          invalidationReason: serialized.invalidationReason,
+          card: serialized,
+        };
+      } else {
+        officialIdCard = {
+          status: 'not_issued',
+          invalidationReason:
+            row.current_stage === 'rejected'
+              ? 'Account application was rejected.'
+              : !userActive && row.current_stage === 'approved'
+              ? userRow.suspension_reason || 'Account deactivated or removed.'
+              : 'Official App Photo ID Card will be issued automatically once your account is approved.',
+          card: null,
+        };
+      }
+    }
 
     const auditRows: any[] = db
       .prepare(
@@ -1504,7 +1968,7 @@ async function startServer() {
         role: row.role,
         applicantName: row.applicant_name,
         maskedEmail: maskEmailForTracking(row.applicant_email),
-        requestedInstituteName: row.requested_institute_name || '',
+        requestedInstituteName: instFullRow?.name || row.requested_institute_name || '',
         requestedInstituteStatus,
         currentStage: row.current_stage,
         accountActive,
@@ -1518,6 +1982,9 @@ async function startServer() {
         founderApprovedAt: row.founder_approved_at ? Number(row.founder_approved_at) : null,
         hasIdCard: Boolean(row.id_card_file),
         hasApprovalLetter: Boolean(row.approval_letter_file || row.teacher_approval_letter),
+        officialIdCard,
+        institutionRegistrationLetter,
+        founderCertificate,
         timeline: auditRows.map((a) => ({
           id: a.id,
           actorRole: a.actor_role,
@@ -2021,6 +2488,14 @@ async function startServer() {
         );
       });
       tx();
+      if (row.role === 'institute') {
+        const approvedInst: any = db
+          .prepare('SELECT id FROM institutes WHERE admin_user_id = ? LIMIT 1')
+          .get(row.user_id);
+        if (approvedInst?.id) {
+          ensureInstituteWelcomeCredentials(approvedInst.id, { uid: u.uid, name: u.name });
+        }
+      }
     } else {
       const tx = db.transaction(() => {
         db.prepare(
@@ -2522,28 +2997,51 @@ async function startServer() {
     });
   });
 
+  const DEFAULT_FOUNDER_WHATSAPP_PRIMARY = '9036698144';
+  const DEFAULT_FOUNDER_WHATSAPP_SECONDARY = '9916798144';
+  const DEFAULT_FOUNDER_INQUIRY_EMAIL = 'mohammedshoaib1196@gmail.com';
+
+  function inferIsFreePlan(plan: any): boolean {
+    if (typeof plan?.isFree === 'boolean') return plan.isFree;
+    const priceStr = String(plan?.price || '').trim().toLowerCase();
+    const idStr = String(plan?.id || '').toLowerCase();
+    return (
+      idStr.includes('free') ||
+      priceStr === '$0' ||
+      priceStr === '₹0' ||
+      priceStr === '0' ||
+      priceStr.startsWith('free') ||
+      priceStr.startsWith('$0 ') ||
+      priceStr.startsWith('₹0 ')
+    );
+  }
+
   const DEFAULT_PRICING_CONFIG = {
     offerBannerEnabled: false,
     offerBannerText: 'Limited-Time Launch Offer — Save up to 40% on Institute & Academy Plans!',
     offerCode: 'DESK40',
     offerExpiry: '',
+    whatsappPrimary: DEFAULT_FOUNDER_WHATSAPP_PRIMARY,
+    whatsappSecondary: DEFAULT_FOUNDER_WHATSAPP_SECONDARY,
+    inquiryEmail: DEFAULT_FOUNDER_INQUIRY_EMAIL,
     plans: [
       {
         id: 'educator-free',
         name: 'Educator Free',
-        note: 'For individual teachers',
+        note: 'For individual teachers & free starters',
         price: '$0',
         originalPrice: '',
         offerBadge: '',
         offerActive: false,
+        isFree: true,
         highlighted: false,
         features: [
           'Full Smart Whiteboard, Explain PPT & Math Tools',
           '40 daily AI Solver & Assistant calls',
-          'Google Meet & Drive recording archive',
+          'Online & Offline Smart Board classroom ready',
           'Homework, attendance & parent reports',
         ],
-        cta: 'Open Teacher Portal',
+        cta: 'Start Free Now',
         role: 'teacher',
       },
       {
@@ -2554,6 +3052,7 @@ async function startServer() {
         originalPrice: '$79 / mo',
         offerBadge: '38% OFF',
         offerActive: false,
+        isFree: false,
         highlighted: true,
         features: [
           'Dedicated Institute Admin Portal',
@@ -2561,7 +3060,7 @@ async function startServer() {
           '250 daily AI calls across faculty',
           'Monthly attendance & Excel/PDF export',
         ],
-        cta: 'Register Institute',
+        cta: 'Get Plan on WhatsApp',
         role: 'institute',
       },
       {
@@ -2572,6 +3071,7 @@ async function startServer() {
         originalPrice: '',
         offerBadge: '',
         offerActive: false,
+        isFree: false,
         highlighted: false,
         features: [
           'Multi-campus administration',
@@ -2579,7 +3079,7 @@ async function startServer() {
           'Custom admission & hiring form flows',
           'Direct onboarding support',
         ],
-        cta: 'Register Institute',
+        cta: 'Discuss Custom Plan on WhatsApp',
         role: 'institute',
       },
     ],
@@ -2593,7 +3093,23 @@ async function startServer() {
       if (row?.value) {
         const parsed = JSON.parse(row.value);
         if (parsed && Array.isArray(parsed.plans) && parsed.plans.length > 0) {
-          return parsed;
+          return {
+            ...DEFAULT_PRICING_CONFIG,
+            ...parsed,
+            whatsappPrimary:
+              String(parsed.whatsappPrimary || '').replace(/\D/g, '').slice(0, 15) ||
+              DEFAULT_FOUNDER_WHATSAPP_PRIMARY,
+            whatsappSecondary:
+              String(parsed.whatsappSecondary || '').replace(/\D/g, '').slice(0, 15) ||
+              DEFAULT_FOUNDER_WHATSAPP_SECONDARY,
+            inquiryEmail:
+              String(parsed.inquiryEmail || '').trim().slice(0, 120) ||
+              DEFAULT_FOUNDER_INQUIRY_EMAIL,
+            plans: parsed.plans.map((p: any) => ({
+              ...p,
+              isFree: inferIsFreePlan(p),
+            })),
+          };
         }
       }
     } catch {
@@ -2604,6 +3120,308 @@ async function startServer() {
 
   app.get('/api/public/pricing', (_req, res) => {
     return res.json({ pricing: getStoredPricingConfig() });
+  });
+
+  app.post('/api/public/plan-inquiries', publicSubmitLimiter, (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim().slice(0, 120);
+    const email = String(body.email || '').trim().toLowerCase().slice(0, 140);
+    const phone = String(body.phone || '').trim().slice(0, 30);
+    const instituteName = String(body.instituteName || '').trim().slice(0, 140);
+    const planId = String(body.planId || '').trim().slice(0, 60);
+    const planName = String(body.planName || '').trim().slice(0, 100);
+    const planPrice = String(body.planPrice || '').trim().slice(0, 60);
+    const preferredChannel = ['whatsapp', 'email', 'direct'].includes(String(body.preferredChannel))
+      ? String(body.preferredChannel)
+      : 'whatsapp';
+    const message = String(body.message || '').trim().slice(0, 1000);
+
+    if (!planName) {
+      return res.status(400).json({ error: 'Please select a plan first.' });
+    }
+    if (!name && !instituteName) {
+      return res.status(400).json({ error: 'Please enter your name or institute name.' });
+    }
+    if (!phone && !email) {
+      return res.status(400).json({ error: 'Please provide your WhatsApp/phone number or email.' });
+    }
+
+    // Attach verified user/institute if caller is authenticated (never trust client-provided IDs)
+    let verifiedUserId: string | null = null;
+    let verifiedInstituteId: string | null = null;
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const payload = verifySessionToken(authHeader.slice(7).trim());
+      if (payload?.uid) {
+        const uRow: any = db.prepare('SELECT id, institute_id FROM users WHERE id = ?').get(payload.uid);
+        if (uRow) {
+          verifiedUserId = uRow.id;
+          verifiedInstituteId = uRow.institute_id || null;
+        }
+      }
+    }
+
+    const id = `pinq_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO plan_inquiries (
+         id, user_id, institute_id, name, email, phone, institute_name,
+         plan_id, plan_name, plan_price, preferred_channel, message,
+         status, assigned_plan, founder_notes, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)`
+    ).run(
+      id,
+      verifiedUserId,
+      verifiedInstituteId,
+      name || instituteName,
+      email,
+      phone,
+      instituteName,
+      planId,
+      planName,
+      planPrice,
+      preferredChannel,
+      message,
+      now,
+      now
+    );
+
+    const founders: any[] = db.prepare("SELECT id FROM users WHERE role = 'founder'").all();
+    for (const f of founders) {
+      createNotification(
+        f.id,
+        `New Plan Inquiry: ${planName}`,
+        `${name || instituteName}${instituteName && name ? ` (${instituteName})` : ''} requested ${planName} (${planPrice || 'Custom'}) via ${preferredChannel.toUpperCase()}. Contact: ${phone || email}`,
+        'registration'
+      );
+    }
+
+    return res.status(201).json({
+      ok: true,
+      inquiry: {
+        id,
+        userId: verifiedUserId,
+        instituteId: verifiedInstituteId,
+        name: name || instituteName,
+        email,
+        phone,
+        instituteName,
+        planId,
+        planName,
+        planPrice,
+        preferredChannel,
+        message,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+  });
+
+  // =========================================================================
+  // TRIAL CLASS BOOKING CALENDAR (Public Upcoming Demo Sessions & Seat Booking)
+  // Powered live by Founder CMS (platform_settings.trialDemoSlots)
+  // =========================================================================
+
+  function buildUpcomingTrialDates(): string[] {
+    const dates: string[] = [];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    for (let offset = 0; offset < 14; offset++) {
+      const d = new Date(today.getTime() + offset * 24 * 60 * 60 * 1000);
+      // Demo classes run Monday through Saturday (skip Sundays = 0)
+      if (d.getDay() === 0) continue;
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      dates.push(`${y}-${m}-${day}`);
+    }
+    return dates;
+  }
+
+  app.get('/api/public/trial-sessions', (_req, res) => {
+    const upcomingDates = buildUpcomingTrialDates();
+    const minDate = upcomingDates[0] || '';
+    const maxDate = upcomingDates[upcomingDates.length - 1] || '';
+
+    const countRows: any[] = minDate
+      ? db
+          .prepare(
+            `SELECT session_date, slot_id, COUNT(*) AS cnt
+             FROM trial_bookings
+             WHERE status = 'confirmed' AND session_date >= ? AND session_date <= ?
+             GROUP BY session_date, slot_id`
+          )
+          .all(minDate, maxDate)
+      : [];
+
+    const countMap = new Map<string, number>();
+    for (const r of countRows) {
+      countMap.set(`${r.session_date}::${r.slot_id}`, Number(r.cnt || 0));
+    }
+
+    const trialDemoSlots = getStoredTrialDemoSlots();
+    const days = upcomingDates.map((dateStr) => {
+      const sessions = trialDemoSlots.map((slot) => {
+        const bookedCount = countMap.get(`${dateStr}::${slot.slotId}`) || 0;
+        const seatsLeft = Math.max(0, slot.capacity - bookedCount);
+        return {
+          ...slot,
+          sessionDate: dateStr,
+          bookedCount,
+          seatsLeft,
+        };
+      });
+      return {
+        date: dateStr,
+        totalSeatsLeft: sessions.reduce((acc, s) => acc + s.seatsLeft, 0),
+        sessions,
+      };
+    });
+
+    return res.json({ days });
+  });
+
+  app.post('/api/public/trial-bookings', publicSubmitLimiter, (req, res) => {
+    const body = req.body || {};
+    const sessionDate = String(body.sessionDate || '').trim();
+    const slotId = String(body.slotId || '').trim();
+    const attendeeName = String(body.attendeeName || '').trim().slice(0, 120);
+    const attendeeEmail = String(body.attendeeEmail || '').trim().toLowerCase().slice(0, 140);
+    const attendeePhone = String(body.attendeePhone || '').trim().slice(0, 30);
+    const roleInterest = ['student', 'parent', 'teacher', 'institute'].includes(String(body.roleInterest))
+      ? String(body.roleInterest)
+      : 'student';
+    const notes = String(body.notes || '').trim().slice(0, 400);
+
+    const validDates = new Set(buildUpcomingTrialDates());
+    if (!validDates.has(sessionDate)) {
+      return res.status(400).json({ error: 'Please select an available upcoming demo session date.' });
+    }
+    const slot = getStoredTrialDemoSlots().find((s) => s.slotId === slotId);
+    if (!slot) {
+      return res.status(400).json({ error: 'Please choose a valid demo session time slot.' });
+    }
+    if (attendeeName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your full name.' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(attendeeEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    const bookingId = `TRL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const now = Date.now();
+
+    const reserveTx = db.transaction(() => {
+      const dup = db
+        .prepare(
+          `SELECT id FROM trial_bookings
+           WHERE session_date = ? AND slot_id = ? AND attendee_email = ? AND status = 'confirmed'
+           LIMIT 1`
+        )
+        .get(sessionDate, slot.slotId, attendeeEmail);
+      if (dup) {
+        return { error: 'You already have a confirmed seat for this demo session.', status: 409 as const };
+      }
+
+      const cntRow: any = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM trial_bookings
+           WHERE session_date = ? AND slot_id = ? AND status = 'confirmed'`
+        )
+        .get(sessionDate, slot.slotId);
+      const bookedCount = Number(cntRow?.cnt || 0);
+      if (bookedCount >= slot.capacity) {
+        return { error: 'This demo session is now full. Please select another time slot.', status: 409 as const };
+      }
+
+      db.prepare(
+        `INSERT INTO trial_bookings (
+           id, session_date, slot_id, session_title, session_time, mode,
+           attendee_name, attendee_email, attendee_phone, role_interest, notes, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+      ).run(
+        bookingId,
+        sessionDate,
+        slot.slotId,
+        slot.title,
+        slot.timeLabel,
+        slot.mode,
+        attendeeName,
+        attendeeEmail,
+        attendeePhone,
+        roleInterest,
+        notes,
+        now
+      );
+
+      return {
+        status: 201 as const,
+        seatsLeft: Math.max(0, slot.capacity - (bookedCount + 1)),
+      };
+    });
+
+    const outcome = reserveTx();
+    if ('error' in outcome) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
+
+    const founders: any[] = db.prepare("SELECT id FROM users WHERE role = 'founder'").all();
+    for (const f of founders) {
+      createNotification(
+        f.id,
+        `New Trial Class Booking: ${sessionDate}`,
+        `${attendeeName} (${roleInterest}) reserved a seat for "${slot.title}" (${slot.timeLabel}). Contact: ${attendeePhone || attendeeEmail}`,
+        'registration'
+      );
+    }
+
+    return res.status(201).json({
+      ok: true,
+      seatsLeft: outcome.seatsLeft,
+      booking: {
+        id: bookingId,
+        sessionDate,
+        slotId: slot.slotId,
+        sessionTitle: slot.title,
+        sessionTime: slot.timeLabel,
+        startHour: slot.startHour,
+        startMinute: slot.startMinute,
+        durationMinutes: slot.durationMinutes,
+        mode: slot.mode,
+        hostName: slot.hostName,
+        attendeeName,
+        attendeeEmail,
+        attendeePhone,
+        roleInterest,
+        notes,
+        status: 'confirmed',
+        createdAt: now,
+      },
+    });
+  });
+
+  app.get('/api/founder/trial-bookings', requireRole('founder'), enforceRoleDataFilter(), (_req, res) => {
+    const rows: any[] = db
+      .prepare('SELECT * FROM trial_bookings ORDER BY session_date ASC, created_at DESC LIMIT 200')
+      .all();
+    return res.json({
+      bookings: rows.map((r) => ({
+        id: r.id,
+        sessionDate: r.session_date,
+        slotId: r.slot_id,
+        sessionTitle: r.session_title,
+        sessionTime: r.session_time,
+        mode: r.mode,
+        attendeeName: r.attendee_name,
+        attendeeEmail: r.attendee_email,
+        attendeePhone: r.attendee_phone || '',
+        roleInterest: r.role_interest,
+        notes: r.notes || '',
+        status: r.status,
+        createdAt: Number(r.created_at),
+      })),
+    });
   });
 
   app.get('/api/public/forms', (_req, res) => {
@@ -2799,8 +3617,11 @@ async function startServer() {
       const originalPrice = String(p?.originalPrice || '').trim().slice(0, 40);
       const offerBadge = String(p?.offerBadge || '').trim().slice(0, 50);
       const offerActive = Boolean(p?.offerActive);
+      const isFree = typeof p?.isFree === 'boolean' ? p.isFree : inferIsFreePlan({ id: p?.id, price });
       const highlighted = Boolean(p?.highlighted);
-      const cta = String(p?.cta || 'Get Started').trim().slice(0, 50);
+      const cta = String(p?.cta || (isFree ? 'Start Free Now' : 'Get Plan on WhatsApp'))
+        .trim()
+        .slice(0, 50);
       const role = allowedRoles.has(String(p?.role)) ? String(p.role) : 'institute';
       const features = Array.isArray(p?.features)
         ? p.features
@@ -2816,6 +3637,7 @@ async function startServer() {
         originalPrice,
         offerBadge,
         offerActive,
+        isFree,
         highlighted,
         features,
         cta,
@@ -2823,11 +3645,29 @@ async function startServer() {
       };
     });
 
+    const whatsappPrimary =
+      String(body.whatsappPrimary ?? DEFAULT_FOUNDER_WHATSAPP_PRIMARY)
+        .replace(/\D/g, '')
+        .slice(0, 15) || DEFAULT_FOUNDER_WHATSAPP_PRIMARY;
+    const whatsappSecondary = String(body.whatsappSecondary ?? DEFAULT_FOUNDER_WHATSAPP_SECONDARY)
+      .replace(/\D/g, '')
+      .slice(0, 15);
+    const rawEmail = String(body.inquiryEmail ?? DEFAULT_FOUNDER_INQUIRY_EMAIL)
+      .trim()
+      .toLowerCase()
+      .slice(0, 120);
+    const inquiryEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+      ? rawEmail
+      : DEFAULT_FOUNDER_INQUIRY_EMAIL;
+
     const sanitizedConfig = {
       offerBannerEnabled: Boolean(body.offerBannerEnabled),
       offerBannerText: String(body.offerBannerText || '').trim().slice(0, 220),
       offerCode: String(body.offerCode || '').trim().slice(0, 40),
       offerExpiry: String(body.offerExpiry || '').trim().slice(0, 60),
+      whatsappPrimary,
+      whatsappSecondary,
+      inquiryEmail,
       plans: sanitizedPlans,
     };
 
@@ -2836,6 +3676,115 @@ async function startServer() {
     ).run(JSON.stringify(sanitizedConfig));
 
     return res.json({ ok: true, pricing: sanitizedConfig });
+  });
+
+  app.get('/api/founder/plan-inquiries', requireRole('founder'), (_req, res) => {
+    const rows: any[] = db
+      .prepare('SELECT * FROM plan_inquiries ORDER BY created_at DESC LIMIT 200')
+      .all();
+    return res.json({
+      inquiries: rows.map((r) => ({
+        id: r.id,
+        userId: r.user_id || null,
+        instituteId: r.institute_id || null,
+        name: r.name,
+        email: r.email || '',
+        phone: r.phone || '',
+        instituteName: r.institute_name || '',
+        planId: r.plan_id || '',
+        planName: r.plan_name,
+        planPrice: r.plan_price || '',
+        preferredChannel: r.preferred_channel || 'whatsapp',
+        message: r.message || '',
+        status: r.status || 'pending',
+        assignedPlan: r.assigned_plan || '',
+        founderNotes: r.founder_notes || '',
+        createdAt: Number(r.created_at),
+        updatedAt: Number(r.updated_at),
+      })),
+    });
+  });
+
+  app.patch('/api/founder/plan-inquiries/:id', requireRole('founder'), (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    const id = String(req.params.id || '');
+    const row: any = db.prepare('SELECT * FROM plan_inquiries WHERE id = ?').get(id);
+    if (!row) return res.status(404).json({ error: 'Plan inquiry not found.' });
+
+    const { status, founderNotes, assignPlan, assignInstituteId } = req.body || {};
+    const nextStatus = ['pending', 'contacted', 'activated', 'closed'].includes(String(status))
+      ? String(status)
+      : row.status;
+    const cleanNotes =
+      founderNotes !== undefined
+        ? String(founderNotes).trim().slice(0, 500)
+        : row.founder_notes || '';
+    const validAssignPlan = ['free', 'academy', 'enterprise'].includes(String(assignPlan))
+      ? String(assignPlan)
+      : '';
+    const targetInstId = String(assignInstituteId || row.institute_id || '').trim();
+    const now = Date.now();
+
+    const tx = db.transaction(() => {
+      let appliedPlan = row.assigned_plan || '';
+      let linkedInstId = row.institute_id || null;
+
+      if (validAssignPlan && targetInstId) {
+        const inst: any = db.prepare('SELECT * FROM institutes WHERE id = ?').get(targetInstId);
+        if (!inst) {
+          throw new Error('INSTITUTE_NOT_FOUND');
+        }
+        const defaultLimit =
+          validAssignPlan === 'enterprise' ? 1000 : validAssignPlan === 'academy' ? 250 : 40;
+        const nextAiLimit = Math.max(Number(inst.ai_daily_limit || 0), defaultLimit);
+        db.prepare('UPDATE institutes SET plan = ?, ai_daily_limit = ? WHERE id = ?').run(
+          validAssignPlan,
+          validAssignPlan === 'free' ? 40 : nextAiLimit,
+          inst.id
+        );
+        appliedPlan = validAssignPlan;
+        linkedInstId = inst.id;
+        createNotification(
+          inst.admin_user_id,
+          `Plan Activated: ${validAssignPlan.toUpperCase()}`,
+          `Founder Admin has activated the ${validAssignPlan.toUpperCase()} plan for "${inst.name}".`,
+          'registration'
+        );
+        writeAuditLog(
+          u.uid,
+          'founder',
+          inst.id,
+          'plan_activated_from_inquiry',
+          'institute',
+          inst.id,
+          `Assigned plan=${validAssignPlan} via inquiry ${id}`
+        );
+      }
+
+      db.prepare(
+        `UPDATE plan_inquiries
+         SET status = ?, founder_notes = ?, assigned_plan = ?, institute_id = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        validAssignPlan && targetInstId ? 'activated' : nextStatus,
+        cleanNotes,
+        appliedPlan,
+        linkedInstId,
+        now,
+        id
+      );
+    });
+
+    try {
+      tx();
+    } catch (err: any) {
+      if (err?.message === 'INSTITUTE_NOT_FOUND') {
+        return res.status(404).json({ error: 'Selected institute not found.' });
+      }
+      throw err;
+    }
+
+    return res.json({ ok: true });
   });
 
   app.get('/api/founder/institutes', requireRole('founder'), enforceRoleDataFilter(), (_req, res) => {
@@ -2889,6 +3838,7 @@ async function startServer() {
           cleanReason,
           inst.admin_user_id
         );
+        invalidateUserIdCards(inst.admin_user_id, cleanReason);
         createNotification(
           inst.admin_user_id,
           'Institution Account Suspended',
@@ -2995,6 +3945,9 @@ async function startServer() {
     });
 
     tx();
+    if (!suspending && nextStatus === 'approved') {
+      ensureInstituteWelcomeCredentials(id, { uid: u.uid, name: u.name });
+    }
     return res.json({ ok: true });
   });
 
@@ -3040,6 +3993,9 @@ async function startServer() {
       nextReason,
       id
     );
+    if (nextStatus === 'suspended') {
+      invalidateUserIdCards(id, nextReason);
+    }
     return res.json({ ok: true });
   });
 
@@ -3322,6 +4278,8 @@ async function startServer() {
         (db.prepare('SELECT COUNT(*) as c FROM homework WHERE teacher_uid = ?').get(t.id) as any)?.c || 0,
     }));
 
+    const welcomeCredentials = ensureInstituteWelcomeCredentials(instId);
+
     return res.json({
       institute: {
         id: inst.id,
@@ -3331,11 +4289,20 @@ async function startServer() {
         adminEmail: inst.admin_email,
         phone: inst.phone || '',
         address: inst.address || '',
+        teachingMode: ['online', 'offline', 'both'].includes(inst.teaching_mode)
+          ? inst.teaching_mode
+          : 'both',
+        campusRooms: inst.campus_rooms || '',
+        campusTimings: inst.campus_timings || '',
+        smartBoardEnabled:
+          inst.smart_board_enabled !== undefined ? Boolean(inst.smart_board_enabled) : true,
         plan: inst.plan,
         aiDailyLimit: Number(inst.ai_daily_limit),
         status: inst.status,
         createdAt: Number(inst.created_at),
       },
+      officialCertificate: welcomeCredentials.certificate,
+      officialIdCard: welcomeCredentials.idCard,
       teachers: teacherMetrics,
       students,
       classrooms: classrooms.map(serializeClassroom),
@@ -3345,15 +4312,54 @@ async function startServer() {
   app.patch('/api/institute/details', requireRole('institute'), (req: AuthedRequest, res) => {
     const instId = req.authUser!.instituteId;
     if (!instId) return res.status(404).json({ error: 'No institute linked.' });
-    const { name, phone, address, plan } = req.body || {};
+    const { name, phone, address, plan, teachingMode, campusRooms, campusTimings, smartBoardEnabled } =
+      req.body || {};
     const inst: any = db.prepare('SELECT * FROM institutes WHERE id = ?').get(instId);
     if (!inst) return res.status(404).json({ error: 'Institute not found.' });
 
-    db.prepare('UPDATE institutes SET name = ?, phone = ?, address = ?, plan = ? WHERE id = ?').run(
+    const nextMode = ['online', 'offline', 'both'].includes(String(teachingMode))
+      ? String(teachingMode)
+      : inst.teaching_mode || 'both';
+    const nextPhone = phone !== undefined ? String(phone).trim().slice(0, 40) : inst.phone || '';
+    const nextAddress =
+      address !== undefined ? String(address).trim().slice(0, 240) : inst.address || '';
+
+    if ((nextMode === 'offline' || nextMode === 'both') && (!nextAddress || !nextPhone)) {
+      return res.status(400).json({
+        error: 'Physical Campus Address and Contact Phone are required for Offline or Hybrid mode.',
+      });
+    }
+
+    // Only Founder Admin can upgrade an institution to a paid plan (academy/enterprise).
+    // Institutions may keep or switch to the Free plan directly.
+    if (plan && plan !== inst.plan && plan !== 'free') {
+      return res.status(403).json({
+        error:
+          'Paid plans are activated directly by the Founder Admin after WhatsApp or Email confirmation. You may keep the Free plan or request an upgrade via WhatsApp/Email.',
+      });
+    }
+    const nextPlan = plan === 'free' ? 'free' : inst.plan;
+
+    db.prepare(
+      `UPDATE institutes
+       SET name = ?, phone = ?, address = ?, plan = ?,
+           teaching_mode = ?, campus_rooms = ?, campus_timings = ?, smart_board_enabled = ?
+       WHERE id = ?`
+    ).run(
       name ? String(name).trim().slice(0, 140) : inst.name,
-      phone !== undefined ? String(phone).slice(0, 40) : inst.phone,
-      address !== undefined ? String(address).slice(0, 240) : inst.address,
-      ['free', 'academy', 'enterprise'].includes(plan) ? plan : inst.plan,
+      nextPhone,
+      nextAddress,
+      nextPlan,
+      nextMode,
+      campusRooms !== undefined ? String(campusRooms).trim().slice(0, 240) : inst.campus_rooms || '',
+      campusTimings !== undefined
+        ? String(campusTimings).trim().slice(0, 120)
+        : inst.campus_timings || '',
+      smartBoardEnabled !== undefined
+        ? smartBoardEnabled
+          ? 1
+          : 0
+        : inst.smart_board_enabled ?? 1,
       instId
     );
     return res.json({ ok: true });
@@ -3402,6 +4408,59 @@ async function startServer() {
         status: 'active',
         createdAt: now,
       },
+    });
+  });
+
+  // Remove Student or Teacher from Institution (Automatically invalidates their Official ID Card!)
+  app.delete('/api/institute/members/:id', requireRole('institute'), (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    const instId = u.instituteId;
+    if (!instId) return res.status(404).json({ error: 'No institute linked.' });
+
+    const targetId = String(req.params.id || '');
+    const target: any = db
+      .prepare("SELECT id, name, role, institute_id FROM users WHERE id = ? AND role IN ('student', 'teacher')")
+      .get(targetId);
+
+    if (!target || target.institute_id !== instId) {
+      return res.status(404).json({ error: 'Student or teacher not found in your institution.' });
+    }
+
+    const removalReason =
+      target.role === 'student'
+        ? 'Removed as student by institution administration'
+        : 'Removed as teacher by institution administration';
+
+    db.prepare(
+      "UPDATE users SET institute_id = NULL, status = 'suspended', suspension_reason = ? WHERE id = ?"
+    ).run(removalReason, target.id);
+
+    if (target.role === 'student') {
+      db.prepare('DELETE FROM classroom_enrollments WHERE student_uid = ?').run(target.id);
+    }
+
+    const invalidatedCards = invalidateUserIdCards(target.id, removalReason);
+
+    createNotification(
+      target.id,
+      `Removed from Institution — ID Card Invalidated`,
+      `${removalReason}. Your Official EDU by DeenJourney ID Card is now marked INVALID.`,
+      'announcement'
+    );
+
+    writeAuditLog(
+      u.uid,
+      u.role,
+      'institute_member_removed',
+      'user',
+      target.id,
+      JSON.stringify({ targetRole: target.role, instituteId: instId, invalidatedCards })
+    );
+
+    return res.json({
+      ok: true,
+      invalidatedCards,
+      message: `${target.name} has been removed and their Official App ID Card is now INVALID.`,
     });
   });
 
@@ -3467,6 +4526,10 @@ async function startServer() {
       title,
       subject = 'General',
       assignedTeacherId,
+      classMode = 'online',
+      roomLocation = '',
+      batchTiming = '',
+      smartBoardMode = true,
       scheduledAt = null,
       meetUri = '',
       meetSpaceName = '',
@@ -3479,14 +4542,33 @@ async function startServer() {
     const cleanTitle = String(title || '').trim().slice(0, 140);
     if (!cleanTitle) return res.status(400).json({ error: 'Classroom title is required.' });
 
+    const cleanClassMode: 'online' | 'offline' = classMode === 'offline' ? 'offline' : 'online';
+    const cleanRoomLocation = String(roomLocation || '').trim().slice(0, 120);
+    const cleanBatchTiming = String(batchTiming || '').trim().slice(0, 120);
+    const cleanSmartBoard = smartBoardMode !== false ? 1 : 0;
+
+    if (cleanClassMode === 'offline' && !cleanRoomLocation) {
+      return res.status(400).json({
+        error: 'Physical Classroom / Room No. (e.g. Room 204 · Ground Floor) is required for Offline classes.',
+      });
+    }
+
     let ownerUid = u.uid;
     let hostName = u.name;
     if (assignedTeacherId && (u.role === 'institute' || u.role === 'founder')) {
-      const teacher: any = db.prepare('SELECT id, name FROM users WHERE id = ?').get(String(assignedTeacherId));
-      if (teacher) {
-        ownerUid = teacher.id;
-        hostName = teacher.name;
+      const teacher: any =
+        u.role === 'founder'
+          ? db.prepare("SELECT id, name FROM users WHERE id = ? AND role = 'teacher' AND status = 'active'").get(String(assignedTeacherId))
+          : db
+              .prepare(
+                "SELECT id, name FROM users WHERE id = ? AND role = 'teacher' AND status = 'active' AND institute_id = ?"
+              )
+              .get(String(assignedTeacherId), u.instituteId || '');
+      if (!teacher) {
+        return res.status(403).json({ error: 'You can only assign active teachers belonging to your institution.' });
       }
+      ownerUid = teacher.id;
+      hostName = teacher.name;
     }
 
     const id = `cls_${crypto.randomBytes(6).toString('hex')}`;
@@ -3495,15 +4577,17 @@ async function startServer() {
       roomCode = generateRoomCode();
     }
     const now = Date.now();
-    const safeMeetUri = sanitizeHttpUrl(meetUri);
+    const safeMeetUri = cleanClassMode === 'online' ? sanitizeHttpUrl(meetUri) : '';
+    const safeMeetSpace = cleanClassMode === 'online' ? String(meetSpaceName || '').slice(0, 256) : '';
     const schedTs = scheduledAt ? Number(scheduledAt) : null;
 
     db.prepare(
       `INSERT INTO classrooms (
-        id, room_code, title, subject, owner_uid, host_name, institute_id, scheduled_at,
-        meet_uri, meet_space_name, default_surface, custom_bg_color,
+        id, room_code, title, subject, owner_uid, host_name, institute_id,
+        class_mode, room_location, batch_timing, smart_board_mode,
+        scheduled_at, meet_uri, meet_space_name, default_surface, custom_bg_color,
         allow_student_drawing, chat_restricted, late_threshold_minutes, status, session_started_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
     ).run(
       id,
       roomCode,
@@ -3512,9 +4596,13 @@ async function startServer() {
       ownerUid,
       hostName,
       u.instituteId || null,
+      cleanClassMode,
+      cleanRoomLocation,
+      cleanBatchTiming,
+      cleanSmartBoard,
       schedTs,
       safeMeetUri,
-      String(meetSpaceName || '').slice(0, 256),
+      safeMeetSpace,
       String(defaultSurface || 'whiteboard'),
       String(customBgColor || '#FFFFFF'),
       allowStudentDrawing ? 1 : 0,
@@ -3534,16 +4622,47 @@ async function startServer() {
     const existing = getClassroomRow(id);
     if (!existing) return res.status(404).json({ error: 'Classroom not found.' });
     const u = req.authUser!;
-    if (
-      u.role === 'teacher' &&
-      existing.owner_uid !== u.uid
-    ) {
+    if (u.role === 'teacher' && existing.owner_uid !== u.uid) {
       return res.status(403).json({ error: 'Only the classroom host can modify settings.' });
     }
+    if (
+      u.role === 'institute' &&
+      existing.owner_uid !== u.uid &&
+      (!u.instituteId || existing.institute_id !== u.instituteId)
+    ) {
+      return res.status(403).json({ error: 'You can only modify classrooms belonging to your own institution.' });
+    }
 
-    const { meetUri, meetSpaceName, allowStudentDrawing, chatRestricted, status, title, scheduledAt } =
-      req.body || {};
+    const {
+      meetUri,
+      meetSpaceName,
+      allowStudentDrawing,
+      chatRestricted,
+      status,
+      title,
+      scheduledAt,
+      classMode,
+      roomLocation,
+      batchTiming,
+      smartBoardMode,
+    } = req.body || {};
 
+    const nextClassMode =
+      classMode !== undefined
+        ? classMode === 'offline'
+          ? 'offline'
+          : 'online'
+        : existing.class_mode || 'online';
+    const nextRoomLocation =
+      roomLocation !== undefined
+        ? String(roomLocation).trim().slice(0, 120)
+        : existing.room_location || '';
+    const nextBatchTiming =
+      batchTiming !== undefined
+        ? String(batchTiming).trim().slice(0, 120)
+        : existing.batch_timing || '';
+    const nextSmartBoard =
+      smartBoardMode !== undefined ? (smartBoardMode ? 1 : 0) : existing.smart_board_mode ?? 1;
     const nextMeetUri = meetUri !== undefined ? sanitizeHttpUrl(meetUri) : existing.meet_uri;
     const nextMeetSpace =
       meetSpaceName !== undefined ? String(meetSpaceName).slice(0, 256) : existing.meet_space_name;
@@ -3557,9 +4676,23 @@ async function startServer() {
 
     db.prepare(
       `UPDATE classrooms
-       SET title = ?, meet_uri = ?, meet_space_name = ?, allow_student_drawing = ?, chat_restricted = ?, status = ?, scheduled_at = ?
+       SET title = ?, class_mode = ?, room_location = ?, batch_timing = ?, smart_board_mode = ?,
+           meet_uri = ?, meet_space_name = ?, allow_student_drawing = ?, chat_restricted = ?, status = ?, scheduled_at = ?
        WHERE id = ?`
-    ).run(nextTitle, nextMeetUri, nextMeetSpace, nextAllowDraw, nextChatRestricted, nextStatus, nextSched, id);
+    ).run(
+      nextTitle,
+      nextClassMode,
+      nextRoomLocation,
+      nextBatchTiming,
+      nextSmartBoard,
+      nextMeetUri,
+      nextMeetSpace,
+      nextAllowDraw,
+      nextChatRestricted,
+      nextStatus,
+      nextSched,
+      id
+    );
 
     const cached = roomBoardCache.get(id);
     if (cached) {
@@ -3576,8 +4709,16 @@ async function startServer() {
     const id = String(req.params.id || '');
     const existing = getClassroomRow(id);
     if (!existing) return res.status(404).json({ error: 'Classroom not found.' });
-    if (req.authUser!.role === 'teacher' && existing.owner_uid !== req.authUser!.uid) {
+    const u = req.authUser!;
+    if (u.role === 'teacher' && existing.owner_uid !== u.uid) {
       return res.status(403).json({ error: 'Only the host can delete this classroom.' });
+    }
+    if (
+      u.role === 'institute' &&
+      existing.owner_uid !== u.uid &&
+      (!u.instituteId || existing.institute_id !== u.instituteId)
+    ) {
+      return res.status(403).json({ error: 'You can only delete classrooms belonging to your own institution.' });
     }
     db.prepare('DELETE FROM classrooms WHERE id = ?').run(id);
     db.prepare('DELETE FROM board_states WHERE classroom_id = ?').run(id);
@@ -4669,8 +5810,15 @@ async function startServer() {
     const id = String(req.params.id);
     const row: any = db.prepare('SELECT * FROM recordings WHERE id = ?').get(id);
     if (!row) return res.status(404).json({ error: 'Recording not found.' });
-    if (req.authUser!.role === 'teacher' && row.owner_uid !== req.authUser!.uid) {
+    const u = req.authUser!;
+    if (u.role === 'teacher' && row.owner_uid !== u.uid) {
       return res.status(403).json({ error: 'Only the recording owner can delete it.' });
+    }
+    if (u.role === 'institute' && row.owner_uid !== u.uid) {
+      const recCls = getClassroomRow(row.classroom_id);
+      if (!recCls || !u.instituteId || recCls.institute_id !== u.instituteId) {
+        return res.status(403).json({ error: 'You can only delete recordings belonging to your own institution.' });
+      }
     }
     if (row.local_file_name) {
       const filePath = resolveSafeFilePath(RECORDINGS_DIR, row.local_file_name);
@@ -5019,6 +6167,7 @@ async function startServer() {
         }
 
         case 'board:page_switch': {
+          if (!isInstructor) return;
           const nextIdx = Number(msg.pageIndex);
           if (nextIdx >= 0 && nextIdx < boardState.pages.length) {
             boardState.activePageIndex = nextIdx;
@@ -5082,7 +6231,10 @@ async function startServer() {
             return;
           }
           const text = String(msg.text || '').trim().slice(0, 1000);
-          const attachmentUrl = String(msg.attachmentUrl || '').slice(0, 300);
+          const rawAttachmentUrl = String(msg.attachmentUrl || '').trim().slice(0, 300);
+          const attachmentUrl = /^\/api\/uploads\/[A-Za-z0-9._-]+$/.test(rawAttachmentUrl)
+            ? rawAttachmentUrl
+            : '';
           const attachmentName = String(msg.attachmentName || '').slice(0, 120);
           const attachmentType = String(msg.attachmentType || '').slice(0, 60);
           if (!text && !attachmentUrl) return;

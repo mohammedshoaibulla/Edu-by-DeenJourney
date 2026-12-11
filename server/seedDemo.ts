@@ -445,7 +445,7 @@ export function ensureDemoTestingDataset(): void {
         issued_by_uid, issued_by_name, issued_at
       ) VALUES (
         'idc_demo_tchr_1', 'EDU-TCH-2026-0101', 'IDV-TCH101', 'usr_demo_tchr_1', 'teacher',
-        'Prof. Amina Rahman', 'amina.teacher@alnoor-demo.edu', '',
+        'Prof. Amina Rahman', 'amina.teacher@alnoor-demo.edu', '/assets/demo_teacher_photo.svg',
         ?, 'Al-Noor Model Academy (Demo)', 'Mathematics Department', 'Senior Faculty · FAC-101',
         '+91 98765 43210', 'O+', '2026-04-01', '2027-03-31', 'active',
         ?, ?, ?
@@ -460,12 +460,20 @@ export function ensureDemoTestingDataset(): void {
         issued_by_uid, issued_by_name, issued_at
       ) VALUES (
         'idc_demo_stud_1', 'EDU-STU-2026-0501', 'IDV-STU501', 'usr_demo_stud_1', 'student',
-        'Yusuf Khan', 'yusuf.student@alnoor-demo.edu', '',
+        'Yusuf Khan', 'yusuf.student@alnoor-demo.edu', '/assets/demo_student_photo.svg',
         ?, 'Al-Noor Model Academy (Demo)', 'Grade 10 · Section A', 'Roll No. 10A-01',
         '+91 98765 43210', 'B+', '2026-04-01', '2027-03-31', 'active',
         ?, ?, ?
       )`
     ).run(instId, founderId, founderName, now - 86400000 * 7);
+
+    // Ensure demo ID cards have portrait photos attached even if seeded earlier without photos
+    db.prepare(
+      "UPDATE official_id_cards SET photo_url = '/assets/demo_teacher_photo.svg' WHERE id = 'idc_demo_tchr_1' AND (photo_url IS NULL OR photo_url = '')"
+    ).run();
+    db.prepare(
+      "UPDATE official_id_cards SET photo_url = '/assets/demo_student_photo.svg' WHERE id = 'idc_demo_stud_1' AND (photo_url IS NULL OR photo_url = '')"
+    ).run();
   });
 
   tx();

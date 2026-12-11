@@ -6,6 +6,7 @@ import {
   Building2,
   CheckCircle2,
   Lock,
+  Monitor,
   Receipt,
   ShieldCheck,
   UserCheck,
@@ -22,17 +23,17 @@ const POLICY_SECTIONS = [
   {
     icon: Lock,
     title: '1. Mandatory Login & Admin Approval Gate',
-    body: 'No Institution, Teacher, or Student can sign in or access classrooms on EDU by DeenJourney without verified account registration and formal Admin/Founder approval. All accounts require identity verification (Institution ID Card and, for teachers, a signed Approval Request Letter) before activation.',
+    body: 'No Online, Offline, or Hybrid Institution, Teacher, or Student can sign in or access classrooms on EDU by DeenJourney without verified account registration and formal Admin/Founder approval. All accounts require identity verification (Institution ID Card and, for teachers, a signed Approval Request Letter) before activation.',
   },
   {
     icon: AlertTriangle,
     title: '2. Teacher & Institution Conduct & Suspension Policy',
-    body: 'Teachers are required to conduct scheduled classes properly, maintain respectful academic conduct, and support students fairly. Institutions must treat all students and faculty ethically and safely. If a teacher does not teach properly or an institution behaves abnormally or mistreats students, Institute Admins or the Platform Founder may suspend the account immediately.',
+    body: 'Teachers are required to conduct scheduled online and in-campus offline classes properly, maintain respectful academic conduct, and support students fairly. Institutions must treat all students and faculty ethically and safely. If a teacher does not teach properly or an institution behaves abnormally or mistreats students, Institute Admins or the Platform Founder may suspend the account immediately.',
   },
   {
     icon: ShieldCheck,
     title: '3. Student Reporting Rights & Protection',
-    body: 'Students have the built-in right to report teachers who skip or do not conduct classes properly, or institutions behaving abnormally, directly from their Student Dashboard. Every report is delivered directly to the Platform Founder (and Institute Admin for teacher reports) with full audit logging and follow-up status tracking.',
+    body: 'Students in both online and offline campus batches have the built-in right to report teachers who skip or do not conduct classes properly, or institutions behaving abnormally, directly from their Student Dashboard. Every report is delivered directly to the Platform Founder (and Institute Admin for teacher reports) with full audit logging and follow-up status tracking.',
   },
   {
     icon: Bell,
@@ -42,12 +43,22 @@ const POLICY_SECTIONS = [
   {
     icon: Receipt,
     title: '5. Institute Fee-Collector Sub-Admins (Max 5, Fees Only)',
-    body: 'Approved Institutions may create up to five (5) dedicated Institute Fee Admins. Fee Admins are strictly restricted by server-side access controls to fee invoicing, payment collection, and receipt generation for their institution only—they cannot access classrooms, student grades, teacher hiring, approvals, or platform governance.',
+    body: 'Approved Online and Offline Institutions may create up to five (5) dedicated Institute Fee Admins. Fee Admins are strictly restricted by server-side access controls to fee invoicing, payment collection, and receipt generation for their institution only—they cannot access classrooms, student grades, teacher hiring, approvals, or platform governance.',
   },
   {
     icon: UserCheck,
     title: '6. Data Privacy, Retention & Security',
-    body: 'Verification ID cards, attendance logs, fee receipts, and academic records are stored privately in encrypted/access-controlled storage and are never sold or shared with third-party advertisers. Role-based access controls enforce strict institution isolation, and suspended accounts lose active session access immediately.',
+    body: 'Verification ID cards, attendance logs, fee receipts, physical campus details, and academic records are stored privately in access-controlled storage and are never sold or shared with third-party advertisers. Role-based access controls enforce strict institution isolation, and suspended or deactivated accounts lose active session and ID card validity immediately.',
+  },
+  {
+    icon: Building2,
+    title: '7. Offline Campus Institutions & Academic Tracking',
+    body: 'Offline and Hybrid institutions register with a verified Physical Campus Address, Campus Contact Phone, classroom/hall details, and batch timings. EDU by DeenJourney tracks in-campus attendance, homework, study resources, report cards, official photo ID cards, and fee invoices under the exact same approval, privacy, and conduct governance as online classrooms.',
+  },
+  {
+    icon: Monitor,
+    title: '8. Smart Board / Projector Classroom Privacy',
+    body: 'Offline classrooms include full access to the Smart Whiteboard and Smart Board Fullscreen mode so teachers can explain lessons directly on classroom Smart Boards or projectors. Smart Board classroom views are strictly isolated from private institutional records—student fee balances, parent access keys, personal phone numbers, and confidential admin data are never displayed on shared classroom screens.',
   },
 ];
 
@@ -80,7 +91,7 @@ export const PrivacyPolicyContent: React.FC<PrivacyPolicyContentProps> = ({
             Privacy Policy & Platform Conduct Rules
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Effective Date: December 2026 · Applies to all Institutions, Fee Admins, Teachers, Students, and Parents.
+            Effective Date: December 2026 · Applies to all Online, Offline (In-Campus), and Hybrid Institutions, Fee Admins, Teachers, Students, and Parents.
           </p>
         </div>
       </div>
@@ -89,7 +100,7 @@ export const PrivacyPolicyContent: React.FC<PrivacyPolicyContentProps> = ({
         <div className="flex items-start gap-2.5">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
           <p>
-            By creating an account or signing in to <strong>EDU by DeenJourney</strong>, you agree to identity verification, Admin/Founder approval before access, respectful classroom conduct, and mandatory parent progress review compliance.
+            By creating an account or signing in to <strong>EDU by DeenJourney</strong> (for Online, Offline Campus, or Hybrid teaching), you agree to identity verification, Admin/Founder approval before access, Smart Board classroom privacy rules, respectful academic conduct, and mandatory parent progress review compliance.
           </p>
         </div>
       </div>

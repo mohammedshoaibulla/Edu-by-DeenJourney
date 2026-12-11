@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { Type, ThinkingLevel } from '@google/genai';
 import { db, logAiUsage, getTodayAiUsageCount } from './database';
-import { createRateLimiter, optionalAuth, requireAuth, type AuthedRequest } from './auth';
+import { createRateLimiter, requireAuth, type AuthedRequest } from './auth';
 import { formatGeminiError, generateFreeContent, isGeminiConfigured } from './geminiClient';
 
 const aiRouter = Router();
 const aiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'ai' });
 const demoAiRateLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 6, keyPrefix: 'ai_demo' });
+const MAX_IMAGE_BASE64_CHARS = 8_000_000;
 
 function checkDailyQuota(req: AuthedRequest): { allowed: boolean; limit: number; used: number } {
   const uid = req.authUser?.uid || 'public_demo';
@@ -38,7 +39,7 @@ function stripImagePrefix(imageBase64: string): string {
 async function handleSolveMath(req: AuthedRequest, res: any) {
   try {
     if (!isGeminiConfigured()) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured in server secrets.' });
+      return res.status(503).json({ error: 'AI service is currently unavailable.' });
     }
     const quota = checkDailyQuota(req);
     if (!quota.allowed) {
@@ -50,6 +51,9 @@ async function handleSolveMath(req: AuthedRequest, res: any) {
     const { imageBase64, typedTexts = [], subject = 'Mathematics' } = req.body || {};
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({ error: 'A whiteboard image snapshot is required.' });
+    }
+    if (imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
+      return res.status(413).json({ error: 'Whiteboard snapshot exceeds the maximum allowed size.' });
     }
 
     const typedCtx =
@@ -131,17 +135,21 @@ async function handleSolveMath(req: AuthedRequest, res: any) {
   }
 }
 
-aiRouter.post('/solve-math', optionalAuth, aiRateLimiter, handleSolveMath);
+aiRouter.post('/solve-math', requireAuth, aiRateLimiter, handleSolveMath);
 aiRouter.post('/demo-solve', demoAiRateLimiter, handleSolveMath);
 
 /**
  * 2. AI Math Follow-up Actions:
  * simple_english | hindi | another_method | similar_questions | check_answer | hint | practice_questions
  */
-aiRouter.post('/math-followup', optionalAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
+aiRouter.post('/math-followup', requireAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+    if (!isGeminiConfigured()) {
+      return res.status(503).json({ error: 'AI service is currently unavailable.' });
+    }
+    const quota = checkDailyQuota(req);
+    if (!quota.allowed) {
+      return res.status(429).json({ error: `Daily AI limit (${quota.limit}) reached.` });
     }
     const { action, equation, answer, studentAttempt = '' } = req.body || {};
     if (!equation || !action) {
@@ -186,10 +194,10 @@ aiRouter.post('/math-followup', optionalAuth, aiRateLimiter, async (req: AuthedR
 /**
  * 3. AI TEACHING ASSISTANT (Multi-subject: Math, Science, Social Science, English, Hindi, etc.)
  */
-aiRouter.post('/teach-assist', optionalAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
+aiRouter.post('/teach-assist', requireAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+    if (!isGeminiConfigured()) {
+      return res.status(503).json({ error: 'AI service is currently unavailable.' });
     }
     const quota = checkDailyQuota(req);
     if (!quota.allowed) {
@@ -211,6 +219,9 @@ aiRouter.post('/teach-assist', optionalAuth, aiRateLimiter, async (req: AuthedRe
 
     const parts: any[] = [];
     if (imageBase64 && typeof imageBase64 === 'string') {
+      if (imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
+        return res.status(413).json({ error: 'Board image exceeds the maximum allowed size.' });
+      }
       parts.push({
         inlineData: { mimeType: 'image/png', data: stripImagePrefix(imageBase64) },
       });
@@ -334,14 +345,21 @@ Create a clear educational concept/process diagram with 4 to 7 well-spaced nodes
  */
 aiRouter.post('/generate-homework', requireAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+    if (!isGeminiConfigured()) {
+      return res.status(503).json({ error: 'AI service is currently unavailable.' });
+    }
+    const quota = checkDailyQuota(req);
+    if (!quota.allowed) {
+      return res.status(429).json({ error: `Daily AI limit (${quota.limit}) reached.` });
     }
     const { imageBase64, subject = 'General', classTitle = 'Class Lesson', typedTexts = [] } =
       req.body || {};
 
     const parts: any[] = [];
     if (imageBase64 && typeof imageBase64 === 'string') {
+      if (imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
+        return res.status(413).json({ error: 'Board image exceeds the maximum allowed size.' });
+      }
       parts.push({
         inlineData: { mimeType: 'image/png', data: stripImagePrefix(imageBase64) },
       });
@@ -389,10 +407,10 @@ aiRouter.post('/generate-homework', requireAuth, aiRateLimiter, async (req: Auth
 /**
  * 5. FAST BOARD CHECKER (Auto-check mistakes & equations on pause)
  */
-aiRouter.post('/analyze-board', optionalAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
+aiRouter.post('/analyze-board', requireAuth, aiRateLimiter, async (req: AuthedRequest, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+    if (!isGeminiConfigured()) {
+      return res.status(503).json({ error: 'AI service is currently unavailable.' });
     }
     const quota = checkDailyQuota(req);
     if (!quota.allowed) {
@@ -402,6 +420,9 @@ aiRouter.post('/analyze-board', optionalAuth, aiRateLimiter, async (req: AuthedR
     const { imageBase64, mode = 'auto', subject = 'General', typedTexts = [] } = req.body || {};
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({ error: 'A board snapshot image is required.' });
+    }
+    if (imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
+      return res.status(413).json({ error: 'Board snapshot exceeds the maximum allowed size.' });
     }
 
     const typedCtx =

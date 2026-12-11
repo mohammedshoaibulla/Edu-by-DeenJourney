@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import { db, createNotification, writeAuditLog } from './database';
+import { db, createNotification, invalidateUserIdCards, writeAuditLog } from './database';
 import { hashPassword, requireRole, type AuthedRequest } from './auth';
 
 export const governanceRouter = Router();
@@ -450,6 +450,7 @@ governanceRouter.patch(
           reasonText,
           report.target_id
         );
+        invalidateUserIdCards(report.target_id, `Teacher suspended: ${reasonText}`);
         createNotification(
           report.target_id,
           'Account Suspended — Conduct Violation',
@@ -849,6 +850,7 @@ governanceRouter.post(
       suspensionReason,
       st.id
     );
+    invalidateUserIdCards(st.id, `Student account suspended: ${suspensionReason}`);
     db.prepare(
       `UPDATE parent_report_warnings
        SET status = 'student_suspended', resolved_at = ?

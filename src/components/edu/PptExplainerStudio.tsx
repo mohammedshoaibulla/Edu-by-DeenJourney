@@ -662,7 +662,8 @@ export const PptExplainerStudio: React.FC<PptExplainerStudioProps> = ({
         .filter(Boolean);
       if (activeSlideMeta?.rawText) typedTexts.unshift(activeSlideMeta.rawText);
 
-      const res = await apiFetch<{ analysis: AiAnalysisResult }>('/api/ai/solve-math', {
+      const solveEndpoint = userUid ? '/api/ai/solve-math' : '/api/ai/demo-solve';
+      const res = await apiFetch<{ analysis: AiAnalysisResult }>(solveEndpoint, {
         method: 'POST',
         body: JSON.stringify({
           imageBase64,

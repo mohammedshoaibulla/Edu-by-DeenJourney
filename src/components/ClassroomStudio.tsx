@@ -23,8 +23,11 @@ import {
   Image as ImageIcon,
   Layers,
   Lock,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Minus,
+  Monitor,
   MousePointer2,
   Paperclip,
   Pen,
@@ -255,6 +258,29 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
   const [toast, setToast] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const isOfflineSmartBoard = classroom.classMode === 'offline';
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleSmartBoardFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      setToast('Fullscreen mode is not available in this browser view.');
+      window.setTimeout(() => setToast(''), 3000);
+    }
+  }, []);
 
   useEscapeKey(showBoardMenu, () => setShowBoardMenu(false));
   useEscapeKey(showShapesMenu, () => setShowShapesMenu(false));
@@ -1454,94 +1480,133 @@ export const ClassroomStudio: React.FC<ClassroomStudioProps> = ({
           </div>
         </div>
 
-        {/* Right: Meet, Record, Permissions, Rail Toggle */}
+        {/* Right: Offline Smart Board / Online Meet, Record, Permissions, Rail Toggle */}
         <div className="flex items-center gap-1.5">
-          {/* Prominent Google Meet Button right in Studio Top Bar */}
-          <div className="relative flex items-center gap-1">
-            {classroom.meetUri ? (
-              <a
-                href={classroom.meetUri}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
-                title="Open Google Meet Online Class"
+          {isOfflineSmartBoard ? (
+            <div className="flex items-center gap-1.5">
+              <div
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200"
+                title={
+                  classroom.roomLocation
+                    ? `Offline Campus Smart Board · ${classroom.roomLocation}`
+                    : 'Offline Campus Smart Board Mode'
+                }
               >
-                <Video className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Join Google Meet</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            ) : isInstructor ? (
-              <button
-                type="button"
-                onClick={handleCreateMeet}
-                disabled={meetCreating}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
-                title="Generate Live Google Meet Link for this Online Class"
-              >
-                <Video className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {meetCreating ? 'Creating Meet...' : 'Start Google Meet'}
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowMeetPopover((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-              >
-                <Video className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Meet</span>
-              </button>
-            )}
-            {classroom.meetUri && (
-              <button
-                type="button"
-                onClick={() => setShowMeetPopover((v) => !v)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
-                title="Google Meet Link Options"
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {showMeetPopover && (
-              <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                <h4 className="text-xs font-semibold">Google Meet Video Session</h4>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Google Meet opens in a dedicated tab alongside this EDU by DeenJourney whiteboard.
-                </p>
-                {classroom.meetUri ? (
-                  <div className="mt-3 space-y-2">
-                    <a
-                      href={classroom.meetUri}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" /> Join Google Meet
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(classroom.meetUri).catch(() => {});
-                        showToast('Google Meet link copied!');
-                        setShowMeetPopover(false);
-                      }}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
-                    >
-                      <Copy className="h-3.5 w-3.5" /> Copy Meet Link
-                    </button>
-                    <p className="truncate font-mono text-[10px] text-slate-400">
-                      {classroom.meetUri}
-                    </p>
-                  </div>
-                ) : (
-                  <p className="mt-3 text-xs text-slate-500">
-                    The teacher has not attached a Meet link yet.
-                  </p>
+                <Monitor className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Offline Smart Board</span>
+                {classroom.roomLocation && (
+                  <span className="hidden max-w-36 truncate border-l border-indigo-300 pl-1.5 font-normal md:inline dark:border-indigo-700">
+                    {classroom.roomLocation}
+                  </span>
                 )}
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={toggleSmartBoardFullscreen}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700"
+                title={isFullscreen ? 'Exit Smart Board Fullscreen' : 'Open Smart Board Fullscreen for Projector / Smart Display'}
+              >
+                {isFullscreen ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Exit Fullscreen</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Smart Board Fullscreen</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : (
+            /* Prominent Google Meet Button right in Studio Top Bar for Online Classes */
+            <div className="relative flex items-center gap-1">
+              {classroom.meetUri ? (
+                <a
+                  href={classroom.meetUri}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                  title="Open Google Meet Online Class"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Join Google Meet</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : isInstructor ? (
+                <button
+                  type="button"
+                  onClick={handleCreateMeet}
+                  disabled={meetCreating}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+                  title="Generate Live Google Meet Link for this Online Class"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {meetCreating ? 'Creating Meet...' : 'Start Google Meet'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowMeetPopover((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Meet</span>
+                </button>
+              )}
+              {classroom.meetUri && (
+                <button
+                  type="button"
+                  onClick={() => setShowMeetPopover((v) => !v)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  title="Google Meet Link Options"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {showMeetPopover && (
+                <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <h4 className="text-xs font-semibold">Google Meet Video Session</h4>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Google Meet opens in a dedicated tab alongside this EDU by DeenJourney whiteboard.
+                  </p>
+                  {classroom.meetUri ? (
+                    <div className="mt-3 space-y-2">
+                      <a
+                        href={classroom.meetUri}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" /> Join Google Meet
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(classroom.meetUri).catch(() => {});
+                          showToast('Google Meet link copied!');
+                          setShowMeetPopover(false);
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                      >
+                        <Copy className="h-3.5 w-3.5" /> Copy Meet Link
+                      </button>
+                      <p className="truncate font-mono text-[10px] text-slate-400">
+                        {classroom.meetUri}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-xs text-slate-500">
+                      The teacher has not attached a Meet link yet.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {isInstructor && (
             <button

@@ -258,6 +258,9 @@ export interface UserIdentity {
   isGoogleSignedIn: boolean;
 }
 
+export type TeachingMode = 'online' | 'offline' | 'both';
+export type ClassMode = 'online' | 'offline';
+
 export interface Institute {
   id: string;
   name: string;
@@ -269,6 +272,10 @@ export interface Institute {
   plan: 'free' | 'academy' | 'enterprise';
   aiDailyLimit: number;
   status: 'pending' | 'approved' | 'rejected' | 'suspended';
+  teachingMode?: TeachingMode;
+  campusRooms?: string;
+  campusTimings?: string;
+  smartBoardEnabled?: boolean;
   isSuspended?: boolean;
   suspensionReason?: string;
   teacherCount?: number;
@@ -285,6 +292,10 @@ export interface Classroom {
   ownerUid: string;
   hostName: string;
   instituteId?: string | null;
+  classMode?: ClassMode;
+  roomLocation?: string;
+  batchTiming?: string;
+  smartBoardMode?: boolean;
   scheduledAt?: number | null;
   meetUri: string;
   meetSpaceName: string;
@@ -521,6 +532,7 @@ export interface PricingPlanConfig {
   originalPrice: string;
   offerBadge: string;
   offerActive: boolean;
+  isFree?: boolean;
   highlighted?: boolean;
   features: string[];
   cta: string;
@@ -532,7 +544,30 @@ export interface PricingConfig {
   offerBannerText: string;
   offerCode: string;
   offerExpiry: string;
+  whatsappPrimary?: string;
+  whatsappSecondary?: string;
+  inquiryEmail?: string;
   plans: PricingPlanConfig[];
+}
+
+export interface PlanInquiry {
+  id: string;
+  userId?: string | null;
+  instituteId?: string | null;
+  name: string;
+  email: string;
+  phone: string;
+  instituteName: string;
+  planId: string;
+  planName: string;
+  planPrice: string;
+  preferredChannel: 'whatsapp' | 'email' | 'direct';
+  message: string;
+  status: 'pending' | 'contacted' | 'activated' | 'closed';
+  assignedPlan?: string;
+  founderNotes?: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ApprovalAuditEntry {
@@ -615,6 +650,26 @@ export interface PublicApprovalTrackingResult {
   founderApprovedAt: number | null;
   hasIdCard: boolean;
   hasApprovalLetter: boolean;
+  officialIdCard?: {
+    status: 'valid' | 'invalid' | 'not_issued';
+    invalidationReason: string;
+    card: any | null;
+  } | null;
+  institutionRegistrationLetter?: {
+    letterNo: string;
+    trackingId: string;
+    instituteName: string;
+    adminName: string;
+    adminEmail: string;
+    phone: string;
+    address: string;
+    plan: string;
+    status: 'pending' | 'approved' | 'rejected';
+    rejectionReason: string;
+    submittedAt: number;
+    reviewedAt: number | null;
+  } | null;
+  founderCertificate?: any | null;
   offerDetails?: {
     roleTitle: string;
     subjects: string;
@@ -779,6 +834,179 @@ export interface ClassroomResource {
   pinned: boolean;
   createdAt: number;
 }
+
+export interface FeeCalculatorSubject {
+  id: string;
+  name: string;
+  detail: string;
+  monthlyFee: number;
+}
+
+export interface FeeCalculatorMode {
+  id: 'online' | 'offline' | 'hybrid';
+  label: string;
+  monthlyAddon: number;
+  note: string;
+}
+
+export interface FeeCalculatorTerm {
+  months: number;
+  label: string;
+  discountPct: number;
+  allowedInstallments: number[];
+}
+
+export interface FeeCalculatorConcession {
+  id: string;
+  label: string;
+  discountPct: number;
+}
+
+export interface FeeCalculatorConfig {
+  currencySymbol: string;
+  heading: string;
+  subheading: string;
+  bundle2DiscountPct: number;
+  bundle4DiscountPct: number;
+  subjects: FeeCalculatorSubject[];
+  modes: FeeCalculatorMode[];
+  terms: FeeCalculatorTerm[];
+  concessions: FeeCalculatorConcession[];
+}
+
+export type PublicFaqCategory = 'courses' | 'schedules' | 'certificates' | 'scholarships';
+
+export type PublicFaqActionView =
+  | 'pricing'
+  | 'verify_cert'
+  | 'verify_id'
+  | 'track_approval'
+  | 'contact'
+  | 'scholarships'
+  | 'fee_calculator'
+  | 'free_classes';
+
+export interface PublicFaqItem {
+  id: string;
+  category: PublicFaqCategory;
+  categoryLabel: string;
+  question: string;
+  answer: string;
+  action?: {
+    label: string;
+    targetView: PublicFaqActionView;
+  };
+}
+
+export interface ScholarshipTier {
+  id: string;
+  name: string;
+  waiverPct: number;
+  maxAnnualIncome: number;
+  description: string;
+}
+
+export interface ScholarshipProgramConfig {
+  enabled: boolean;
+  programTitle: string;
+  programSubtitle: string;
+  targetGroupLabel: string;
+  maxAnnualIncome: number;
+  minAcademicPct: number;
+  eligibleCategories: string[];
+  requireIncomeCasteCert: boolean;
+  requireAadhaarCard: boolean;
+  nadakacheriPortalUrl: string;
+  nadakacheriInstructions: string;
+  tiers: ScholarshipTier[];
+}
+
+export type ScholarshipStatus =
+  | 'pending'
+  | 'nadakacheri_verifying'
+  | 'approved'
+  | 'rejected'
+  | 'info_requested';
+
+export type NadakacheriVerifyStatus = 'pending' | 'verified' | 'mismatch';
+
+export interface ScholarshipApplication {
+  id: string;
+  applicationCode: string;
+  awardCode: string;
+  source: 'student_application' | 'founder_direct';
+  studentUid: string | null;
+  studentName: string;
+  studentEmail: string;
+  studentPhone: string;
+  guardianName: string;
+  dateOfBirth: string;
+  instituteOrSchool: string;
+  gradeOrCourse: string;
+  previousPercentage: number;
+  annualFamilyIncome: number;
+  casteCategory: string;
+  subCaste: string;
+  nadakacheriRdNumber: string;
+  certificateType: string;
+  issuingTalukDistrict: string;
+  aadhaarMasked: string;
+  incomeCasteDocName: string;
+  incomeCasteDocUrl?: string;
+  aadhaarDocName: string;
+  aadhaarDocUrl?: string;
+  statementOfNeed: string;
+  nadakacheriStatus: NadakacheriVerifyStatus;
+  aadhaarVerified: boolean;
+  status: ScholarshipStatus;
+  grantedWaiverPct: number;
+  grantedMonthlyWaiver: number;
+  validityLabel: string;
+  founderNotes: string;
+  reviewedByName: string;
+  reviewedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TrialDemoSlotConfig {
+  slotId: string;
+  title: string;
+  timeLabel: string;
+  startHour: number;
+  startMinute: number;
+  durationMinutes: number;
+  mode: 'online' | 'offline';
+  hostName: string;
+  capacity: number;
+  summary: string;
+}
+
+export interface SiteContentConfig {
+  announcementEnabled: boolean;
+  announcementText: string;
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  primaryCtaLabel: string;
+  secondaryCtaLabel: string;
+  freeClassesHeading: string;
+  freeClassesSubtitle: string;
+  contactHeading: string;
+  contactSubtitle: string;
+  officeAddress: string;
+  supportHours: string;
+  footerTagline: string;
+}
+
+export type FounderCmsSubTab =
+  | 'pricing_plans'
+  | 'fees_emi'
+  | 'scholarship_rules'
+  | 'trial_classes'
+  | 'site_content'
+  | 'faqs';
+
 
 
 

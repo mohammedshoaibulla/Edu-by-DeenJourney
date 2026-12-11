@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { useEscapeKey } from '../../lib/keyboardShortcuts';
+import { CertificateQrCode, generateCertificateQrDataUrl } from './CertificateQrCode';
 import type { UserRole } from '../../types';
 
 interface ReportCardData {
@@ -88,7 +89,7 @@ function wrapCanvasText(
   return lines;
 }
 
-function renderCertificateToDataUrl(cert: CertificateItem): string {
+async function renderCertificateToDataUrl(cert: CertificateItem): Promise<string> {
   const canvas = document.createElement('canvas');
   canvas.width = 1600;
   canvas.height = 1130;
@@ -190,11 +191,35 @@ function renderCertificateToDataUrl(cert: CertificateItem): string {
   ctx.font = '400 19px system-ui, -apple-system, sans-serif';
   ctx.fillText('Authorized Educator · EDU by DeenJourney', 140, footerY + 44);
 
-  // Center: Verification ID
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#047857';
-  ctx.font = '700 22px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText(`Verified ID: ${cert.verificationCode}`, cx, footerY + 26);
+  // Center: Scannable QR Code + Verification ID
+  try {
+    const qrDataUrl = await generateCertificateQrDataUrl(cert.verificationCode, 220);
+    const qrImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = qrDataUrl;
+    });
+    const qrSize = 116;
+    const qrX = cx - qrSize / 2;
+    const qrY = footerY - 22;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(qrX - 6, qrY - 6, qrSize + 12, qrSize + 12);
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(qrX - 6, qrY - 6, qrSize + 12, qrSize + 12);
+    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#047857';
+    ctx.font = '700 17px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(`SCAN TO VERIFY · ${cert.verificationCode}`, cx, qrY + qrSize + 24);
+  } catch {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#047857';
+    ctx.font = '700 22px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(`Verified ID: ${cert.verificationCode}`, cx, footerY + 26);
+  }
 
   // Right: Issue Date
   ctx.textAlign = 'right';
@@ -348,8 +373,8 @@ export const ReportCardsCertificatesPanel: React.FC<ReportCardsCertificatesPanel
     }
   };
 
-  const handleDownloadCertificatePng = (cert: CertificateItem) => {
-    const dataUrl = renderCertificateToDataUrl(cert);
+  const handleDownloadCertificatePng = async (cert: CertificateItem) => {
+    const dataUrl = await renderCertificateToDataUrl(cert);
     if (!dataUrl) {
       setError('Could not render certificate image.');
       return;
@@ -364,12 +389,12 @@ export const ReportCardsCertificatesPanel: React.FC<ReportCardsCertificatesPanel
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setToast('Certificate PNG downloaded! You can print or share it anywhere.');
+    setToast('Certificate PNG with Verification QR Code downloaded!');
     setTimeout(() => setToast(''), 4000);
   };
 
-  const handlePrintCertificate = (cert: CertificateItem) => {
-    const dataUrl = renderCertificateToDataUrl(cert);
+  const handlePrintCertificate = async (cert: CertificateItem) => {
+    const dataUrl = await renderCertificateToDataUrl(cert);
     if (!dataUrl) {
       setError('Could not prepare certificate for printing.');
       return;
@@ -828,9 +853,16 @@ export const ReportCardsCertificatesPanel: React.FC<ReportCardsCertificatesPanel
                 <p className="font-bold text-slate-900">{previewCert.issuedByName}</p>
                 <p>Authorized Educator · EDU by DeenJourney</p>
               </div>
-              <div className="flex items-center gap-1.5 font-mono text-emerald-700">
-                <ShieldCheck className="h-4 w-4" />
-                Verified ID: {previewCert.verificationCode}
+              <div className="flex flex-col items-center gap-1.5">
+                <CertificateQrCode
+                  code={previewCert.verificationCode}
+                  size={74}
+                  caption="Scan to Verify"
+                />
+                <div className="flex items-center gap-1 font-mono text-[11px] text-emerald-700">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {previewCert.verificationCode}
+                </div>
               </div>
               <div className="text-right">
                 <p className="font-bold text-slate-900">{new Date(previewCert.issuedAt).toLocaleDateString()}</p>

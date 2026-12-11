@@ -5,13 +5,18 @@ import {
   BadgeCheck,
   Briefcase,
   Building2,
+  Calculator,
+  Calendar,
   Compass,
   ExternalLink,
   FileSpreadsheet,
   Film,
   Globe,
+  GraduationCap,
+  HelpCircle,
   LogOut,
   Mail,
+  MessageCircle,
   Moon,
   Play,
   Plus,
@@ -20,6 +25,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Tag,
   Trash2,
@@ -40,6 +46,16 @@ import { ReportCardsCertificatesPanel } from './edu/ReportCardsCertificatesPanel
 import { LoginApprovalsPanel } from './edu/LoginApprovalsPanel';
 import { TeacherHiringPanel } from './edu/TeacherHiringPanel';
 import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
+import { FounderSiteCmsPanel } from './edu/FounderSiteCmsPanel';
+import { FounderScholarshipsPanel } from './edu/FounderScholarshipsPanel';
+import {
+  buildEmailUrl,
+  buildWhatsAppUrl,
+  DEFAULT_INQUIRY_EMAIL,
+  DEFAULT_WHATSAPP_PRIMARY,
+  DEFAULT_WHATSAPP_SECONDARY,
+  isPlanFree,
+} from './edu/PlanContactModal';
 import { StatusBadge } from './edu/StatusBadge';
 import {
   DashboardSearchBar,
@@ -52,8 +68,10 @@ import { BrandLogo } from './BrandLogo';
 import type {
   AuthUser,
   Classroom,
+  FounderCmsSubTab,
   Institute,
   LoginApprovalRequest,
+  PlanInquiry,
   PricingConfig,
   PricingPlanConfig,
   RecordingEntry,
@@ -68,6 +86,8 @@ interface FounderDashboardProps {
   onOpenClassroom: (classroom: Classroom) => void;
   onExploreWebsite: (view?: string) => void;
   onLogout: () => void;
+  initialCmsSubTab?: FounderCmsSubTab | null;
+  onClearCmsTarget?: () => void;
 }
 
 type FounderTab =
@@ -78,6 +98,8 @@ type FounderTab =
   | 'institutes'
   | 'billing_credentials'
   | 'pricing'
+  | 'site_cms'
+  | 'scholarships'
   | 'fees'
   | 'report_cards'
   | 'forms'
@@ -94,8 +116,26 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
   onOpenClassroom,
   onExploreWebsite,
   onLogout,
+  initialCmsSubTab,
+  onClearCmsTarget,
 }) => {
-  const [tab, setTab] = useState<FounderTab>('overview');
+  const [tab, setTab] = useState<FounderTab>(initialCmsSubTab ? 'site_cms' : 'overview');
+  const [cmsSubTab, setCmsSubTab] = useState<FounderCmsSubTab>(
+    initialCmsSubTab || 'scholarship_rules'
+  );
+
+  useEffect(() => {
+    if (initialCmsSubTab) {
+      setCmsSubTab(initialCmsSubTab);
+      setTab('site_cms');
+      onClearCmsTarget?.();
+    }
+  }, [initialCmsSubTab, onClearCmsTarget]);
+
+  const openCmsEditor = (target: FounderCmsSubTab) => {
+    setCmsSubTab(target);
+    setTab('site_cms');
+  };
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [aiByAction, setAiByAction] = useState<{ action: string; count: number }[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
@@ -119,14 +159,21 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
     offerBannerText: 'Limited-Time Offer — Special Discount on Institute & Academy Plans!',
     offerCode: 'DESK40',
     offerExpiry: '',
+    whatsappPrimary: DEFAULT_WHATSAPP_PRIMARY,
+    whatsappSecondary: DEFAULT_WHATSAPP_SECONDARY,
+    inquiryEmail: DEFAULT_INQUIRY_EMAIL,
     plans: [],
   });
   const [savingPricing, setSavingPricing] = useState(false);
+  const [planInquiries, setPlanInquiries] = useState<PlanInquiry[]>([]);
+  const [pendingScholarshipsCount, setPendingScholarshipsCount] = useState(0);
+  const [inquiryInstMap, setInquiryInstMap] = useState<Record<string, string>>({});
+  const [inquiryPlanMap, setInquiryPlanMap] = useState<Record<string, string>>({});
 
   const loadAll = async () => {
     setError('');
     try {
-      const [an, inst, usr, cls, rec, prc, appRes, ofrRes] = await Promise.all([
+      const [an, inst, usr, cls, rec, prc, appRes, ofrRes, inqRes, schRes] = await Promise.all([
         apiFetch<any>('/api/founder/analytics'),
         apiFetch<{ institutes: Institute[] }>('/api/founder/institutes'),
         apiFetch<{ users: AuthUser[] }>('/api/founder/users'),
@@ -135,6 +182,10 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
         apiFetch<{ pricing: PricingConfig }>('/api/public/pricing'),
         apiFetch<{ requests: LoginApprovalRequest[] }>('/api/approvals').catch(() => ({ requests: [] })),
         apiFetch<{ offers: TeacherHiringOffer[] }>('/api/hiring/offers').catch(() => ({ offers: [] })),
+        apiFetch<{ inquiries: PlanInquiry[] }>('/api/founder/plan-inquiries').catch(() => ({ inquiries: [] })),
+        apiFetch<{ applications: { status: string }[] }>('/api/founder/scholarships').catch(() => ({
+          applications: [],
+        })),
       ]);
       setCounts(an.counts || {});
       setAiByAction(an.aiByAction || []);
@@ -149,6 +200,12 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
       );
       setPendingOffers(
         (ofrRes.offers || []).filter((o) => o.status === 'pending_founder')
+      );
+      setPlanInquiries(inqRes.inquiries || []);
+      setPendingScholarshipsCount(
+        (schRes.applications || []).filter(
+          (s) => s.status === 'pending' || s.status === 'nadakacheri_verifying'
+        ).length
       );
       if (prc?.pricing) setPricing(prc.pricing);
     } catch (err: any) {
@@ -230,13 +287,41 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
           originalPrice: '$49 / mo',
           offerBadge: '40% OFF',
           offerActive: true,
+          isFree: false,
           highlighted: false,
           features: ['Smart Whiteboard & Explain PPT', 'AI Classroom Assistant', 'Attendance & Homework'],
-          cta: 'Get Started',
+          cta: 'Get Plan on WhatsApp',
           role: 'institute',
         },
       ],
     }));
+  };
+
+  const handleUpdatePlanInquiry = async (
+    inquiryId: string,
+    payload: {
+      status?: 'pending' | 'contacted' | 'activated' | 'closed';
+      assignPlan?: string;
+      assignInstituteId?: string;
+      founderNotes?: string;
+    }
+  ) => {
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/founder/plan-inquiries/${encodeURIComponent(inquiryId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setNotice(
+        payload.assignPlan
+          ? `Plan (${payload.assignPlan.toUpperCase()}) activated for institute and inquiry marked Activated!`
+          : 'Plan inquiry status updated.'
+      );
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || 'Could not update plan inquiry.');
+    }
   };
 
   const handleRemovePlan = (index: number) => {
@@ -261,7 +346,7 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
         body: JSON.stringify(pricing),
       });
       if (res.pricing) setPricing(res.pricing);
-      setNotice('Pricing plans & offers published live to the website!');
+      setNotice('Pricing plans, WhatsApp numbers & offers published live to the website!');
     } catch (err: any) {
       setError(err?.message || 'Could not save pricing plans.');
     } finally {
@@ -269,8 +354,30 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
     }
   };
 
+  const pendingPlanInquiriesCount = planInquiries.filter((q) => q.status === 'pending').length;
+
   const navItems: AdaptiveNavItem<FounderTab>[] = [
     { id: 'overview', label: 'Overview & Analytics', shortLabel: 'Overview', icon: Activity },
+    {
+      id: 'site_cms',
+      label: 'Edit Everything (App CMS)',
+      shortLabel: 'Edit App',
+      icon: SlidersHorizontal,
+    },
+    {
+      id: 'scholarships',
+      label: 'Scholarships & Nadakacheri',
+      shortLabel: 'Scholarships',
+      icon: GraduationCap,
+      badgeCount: pendingScholarshipsCount,
+    },
+    {
+      id: 'pricing',
+      label: 'Pricing, WhatsApp & Requests',
+      shortLabel: 'Pricing',
+      icon: Tag,
+      badgeCount: pendingPlanInquiriesCount,
+    },
     {
       id: 'approvals',
       label: 'Login Approvals & ID Cards',
@@ -293,7 +400,6 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
     },
     { id: 'institutes', label: 'Institutes & Plans', shortLabel: 'Institutes', icon: Building2 },
     { id: 'billing_credentials', label: 'Plan Billing, Certs & ID Cards', shortLabel: 'Billing & IDs', icon: BadgeCheck },
-    { id: 'pricing', label: 'Pricing & Offers', shortLabel: 'Pricing', icon: Tag },
     { id: 'fees', label: 'Fees & Revenue', shortLabel: 'Fees', icon: Receipt },
     { id: 'report_cards', label: 'Report Cards & Certs', shortLabel: 'Reports', icon: Award },
     { id: 'forms', label: 'Custom Form Builder', shortLabel: 'Forms', icon: FileSpreadsheet },
@@ -319,7 +425,7 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
           </button>
         }
         navItems={navItems}
-        primaryPhoneTabIds={['overview', 'approvals', 'hiring', 'institutes']}
+        primaryPhoneTabIds={['overview', 'site_cms', 'scholarships', 'approvals']}
         activeTab={tab}
         onSelectTab={setTab}
         headerTitleIcon={<ShieldCheck className="h-4 w-4 shrink-0 text-blue-600" />}
@@ -411,6 +517,99 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
 
           {tab === 'overview' && (
             <div className="space-y-6">
+              {/* Quick-Edit Everything Control Center */}
+              <div className="rounded-2xl border border-blue-200/80 bg-gradient-to-br from-blue-50/70 via-white to-emerald-50/50 p-5 dark:border-blue-900/50 dark:from-slate-900 dark:via-slate-900 dark:to-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Edit Everything — Live App &amp; Website Control Center
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      Click any card below to edit scholarship rules, pricing, tuition fees &amp; EMI, free classes, homepage text, or FAQs live.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCmsEditor('scholarship_rules')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Open Full Editor
+                  </button>
+                </div>
+
+                <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {(
+                    [
+                      {
+                        target: 'scholarship_rules' as FounderCmsSubTab,
+                        title: 'Scholarship Eligibility Criteria',
+                        desc: 'Edit income cap, min marks %, eligible castes, Nadakacheri URL & waiver tiers',
+                        icon: GraduationCap,
+                        tone: 'text-emerald-600 dark:text-emerald-400',
+                      },
+                      {
+                        target: 'pricing_plans' as FounderCmsSubTab,
+                        title: 'Pricing Plans, Offers & WhatsApp',
+                        desc: 'Edit plan prices, discounts, promo banner, WhatsApp numbers & email',
+                        icon: Tag,
+                        tone: 'text-blue-600 dark:text-blue-400',
+                      },
+                      {
+                        target: 'fees_emi' as FounderCmsSubTab,
+                        title: 'Tuition Fees & EMI Calculator',
+                        desc: 'Edit subject monthly fees, online/offline add-ons, EMIs & concessions',
+                        icon: Calculator,
+                        tone: 'text-indigo-600 dark:text-indigo-400',
+                      },
+                      {
+                        target: 'trial_classes' as FounderCmsSubTab,
+                        title: 'Free Trial Classes Schedule',
+                        desc: 'Add, edit, or delete demo sessions, timings, hosts & seat limits',
+                        icon: Calendar,
+                        tone: 'text-amber-600 dark:text-amber-400',
+                      },
+                      {
+                        target: 'site_content' as FounderCmsSubTab,
+                        title: 'Home Page, Hero & Contact Info',
+                        desc: 'Edit announcement bar, headlines, button labels, address & footer',
+                        icon: Globe,
+                        tone: 'text-sky-600 dark:text-sky-400',
+                      },
+                      {
+                        target: 'faqs' as FounderCmsSubTab,
+                        title: 'FAQs & Help Center',
+                        desc: 'Add, edit, reorder, or delete public questions & action buttons',
+                        icon: HelpCircle,
+                        tone: 'text-purple-600 dark:text-purple-400',
+                      },
+                    ]
+                  ).map((card) => {
+                    const Icon = card.icon;
+                    return (
+                      <button
+                        key={card.target}
+                        type="button"
+                        onClick={() => openCmsEditor(card.target)}
+                        className="group flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-left transition hover:border-blue-400 hover:shadow-xs dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-blue-600"
+                      >
+                        <div className="mt-0.5 rounded-lg bg-slate-100 p-2 dark:bg-slate-800">
+                          <Icon className={`h-4 w-4 ${card.tone}`} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 group-hover:text-blue-700 dark:text-white dark:group-hover:text-blue-400">
+                            {card.title}
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                            {card.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {[
                   { label: 'Registered Institutes', value: counts.institutes || 0, sub: `${counts.pendingInstitutes || 0} pending approval` },
@@ -881,6 +1080,63 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
                 </div>
               </div>
 
+              {/* Direct WhatsApp & Email Plan Contact Settings (No Payment Gateways) */}
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-5 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+                <div className="flex items-center gap-2">
+                  <MessageCircle className="h-4 w-4 text-emerald-600" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Direct WhatsApp &amp; Email Plan Activation (Zero Payment Gateways)
+                  </h3>
+                </div>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  Clicking any paid plan routes directly to your WhatsApp numbers or Email. Settle payment personally and activate the institute’s plan right here from Founder Admin. Free plans activate instantly.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Primary WhatsApp Number
+                    </label>
+                    <input
+                      type="tel"
+                      value={pricing.whatsappPrimary || ''}
+                      onChange={(e) =>
+                        setPricing((prev) => ({ ...prev, whatsappPrimary: e.target.value }))
+                      }
+                      placeholder="9036698144"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Alternate WhatsApp Number
+                    </label>
+                    <input
+                      type="tel"
+                      value={pricing.whatsappSecondary || ''}
+                      onChange={(e) =>
+                        setPricing((prev) => ({ ...prev, whatsappSecondary: e.target.value }))
+                      }
+                      placeholder="9916798144"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Plan Inquiry Email
+                    </label>
+                    <input
+                      type="email"
+                      value={pricing.inquiryEmail || ''}
+                      onChange={(e) =>
+                        setPricing((prev) => ({ ...prev, inquiryEmail: e.target.value }))
+                      }
+                      placeholder="mohammedshoaib1196@gmail.com"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {/* Global Offer Banner Settings */}
               <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -960,11 +1216,20 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
                         : 'border-slate-200 dark:border-slate-800'
                     }`}
                   >
-                    <div className="mb-3 flex items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
                       <span className="font-mono text-xs font-bold uppercase tracking-wider text-slate-500">
                         Plan #{idx + 1}
                       </span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={isPlanFree(plan)}
+                            onChange={(e) => updatePlanField(idx, 'isFree', e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-600"
+                          />
+                          Free Plan
+                        </label>
                         <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                           <input
                             type="checkbox"
@@ -1110,7 +1375,197 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
                   </div>
                 ))}
               </div>
+
+              {/* Incoming Plan Requests (WhatsApp / Email Inquiries) */}
+              <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Incoming Plan Requests ({planInquiries.length})
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Talk on WhatsApp or Email, confirm personal payment, then assign &amp; activate the institution’s plan directly below.
+                    </p>
+                  </div>
+                </div>
+
+                {planInquiries.length === 0 ? (
+                  <p className="mt-4 rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
+                    No plan requests yet. When an institute submits a plan request from the Pricing page or Institute Settings, it will appear here for one-click activation.
+                  </p>
+                ) : (
+                  <div className="mt-4 space-y-3">
+                    {planInquiries.map((inq) => {
+                      const selectedInstId =
+                        inquiryInstMap[inq.id] !== undefined
+                          ? inquiryInstMap[inq.id]
+                          : inq.instituteId || '';
+                      const defaultPlanTier = inq.planName.toLowerCase().includes('enterprise')
+                        ? 'enterprise'
+                        : inq.planName.toLowerCase().includes('free')
+                        ? 'free'
+                        : 'academy';
+                      const selectedPlanTier = inquiryPlanMap[inq.id] || defaultPlanTier;
+                      return (
+                        <div
+                          key={inq.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/40"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                  {inq.name}
+                                  {inq.instituteName && inq.instituteName !== inq.name
+                                    ? ` · ${inq.instituteName}`
+                                    : ''}
+                                </span>
+                                <span className="rounded bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+                                  {inq.planName} ({inq.planPrice || 'Custom'})
+                                </span>
+                                <span
+                                  className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                    inq.status === 'activated'
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : inq.status === 'contacted'
+                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                      : inq.status === 'closed'
+                                      ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                                      : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {inq.status}
+                                  {inq.assignedPlan ? ` · ${inq.assignedPlan}` : ''}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                                {inq.phone ? `Phone/WA: ${inq.phone}` : ''}
+                                {inq.phone && inq.email ? ' · ' : ''}
+                                {inq.email ? `Email: ${inq.email}` : ''}
+                                {' · '}
+                                {new Date(inq.createdAt).toLocaleString()}
+                              </p>
+                              {inq.message && (
+                                <p className="mt-1.5 text-xs text-slate-700 dark:text-slate-200">
+                                  “{inq.message}”
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {inq.phone && (
+                                <a
+                                  href={buildWhatsAppUrl(
+                                    inq.phone,
+                                    `Assalamu Alaikum / Hello ${inq.name}, regarding your EDU by DeenJourney ${inq.planName} request — let's discuss and activate your plan!`
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  Reply WhatsApp
+                                </a>
+                              )}
+                              {inq.email && (
+                                <a
+                                  href={buildEmailUrl(
+                                    inq.email,
+                                    `Re: EDU by DeenJourney ${inq.planName} Plan Request`,
+                                    `Hello ${inq.name},\n\nThank you for requesting the ${inq.planName} plan on EDU by DeenJourney. Let's finalize the details and activate your plan.`
+                                  )}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                                >
+                                  <Mail className="h-3.5 w-3.5" />
+                                  Reply Email
+                                </a>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
+                            <select
+                              value={selectedInstId}
+                              onChange={(e) =>
+                                setInquiryInstMap((prev) => ({ ...prev, [inq.id]: e.target.value }))
+                              }
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-600 dark:bg-slate-800"
+                            >
+                              <option value="">Select Registered Institute...</option>
+                              {institutes.map((inst) => (
+                                <option key={inst.id} value={inst.id}>
+                                  {inst.name} ({inst.plan})
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={selectedPlanTier}
+                              onChange={(e) =>
+                                setInquiryPlanMap((prev) => ({ ...prev, [inq.id]: e.target.value }))
+                              }
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-600 dark:bg-slate-800"
+                            >
+                              <option value="free">Free Plan</option>
+                              <option value="academy">Academy Plan</option>
+                              <option value="enterprise">Enterprise Plan</option>
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!selectedInstId}
+                              onClick={() =>
+                                handleUpdatePlanInquiry(inq.id, {
+                                  assignInstituteId: selectedInstId,
+                                  assignPlan: selectedPlanTier,
+                                  status: 'activated',
+                                })
+                              }
+                              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              Activate Plan for Institute
+                            </button>
+                            {inq.status === 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdatePlanInquiry(inq.id, { status: 'contacted' })
+                                }
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                              >
+                                Mark Contacted
+                              </button>
+                            )}
+                            {inq.status !== 'closed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleUpdatePlanInquiry(inq.id, { status: 'closed' })}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                              >
+                                Close
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </form>
+          )}
+
+          {tab === 'scholarships' && (
+            <FounderScholarshipsPanel
+              students={users.filter((u) => u.role === 'student')}
+              onCountChange={setPendingScholarshipsCount}
+              onEditCriteria={() => openCmsEditor('scholarship_rules')}
+            />
+          )}
+
+          {tab === 'site_cms' && (
+            <FounderSiteCmsPanel
+              initialSubTab={cmsSubTab}
+              onPricingSaved={(next) => setPricing(next)}
+            />
           )}
 
           {tab === 'fees' && <FeeManagementPanel role="founder" />}

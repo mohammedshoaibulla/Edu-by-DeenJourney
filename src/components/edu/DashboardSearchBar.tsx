@@ -133,8 +133,8 @@ export const DashboardSearchBar: React.FC<DashboardSearchBarProps> = ({
   };
 
   return (
-    <div ref={containerRef} className={`relative mb-5 no-print ${className}`}>
-      <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900">
+    <div ref={containerRef} className={`relative mb-3.5 sm:mb-5 no-print ${className}`}>
+      <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs sm:flex-row sm:items-center sm:p-2 dark:border-slate-800 dark:bg-slate-900">
         {/* Search Input */}
         <div className="relative flex flex-1 items-center">
           <Search
@@ -208,11 +208,13 @@ export const DashboardSearchBar: React.FC<DashboardSearchBarProps> = ({
           )}
         </div>
 
-        {/* Scope Filter Switcher */}
+        {/* Scope Filter Switcher (Collapsed on idle mobile screens to save vertical space) */}
         <div
           role="group"
           aria-label="Search scope"
-          className="flex shrink-0 items-center gap-1 border-t border-slate-100 pt-2 sm:border-l sm:border-t-0 sm:pl-2 sm:pt-0 dark:border-slate-800"
+          className={`${
+            open || trimmed ? 'flex' : 'hidden sm:flex'
+          } shrink-0 items-center gap-1 border-t border-slate-100 pt-2 sm:border-l sm:border-t-0 sm:pl-2 sm:pt-0 dark:border-slate-800`}
         >
           {(
             [

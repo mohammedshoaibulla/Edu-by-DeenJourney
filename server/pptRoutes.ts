@@ -8,8 +8,9 @@ import { logAiUsage } from './database';
 import { formatGeminiError, generateFreeContent, isGeminiConfigured } from './geminiClient';
 
 const pptRouter = Router();
-const pptParseLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'ppt_parse' });
-const pptExplainLimiter = createRateLimiter({ windowMs: 60_000, max: 25, keyPrefix: 'ppt_explain' });
+const pptParseLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: 'ppt_parse' });
+const pptExplainLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'ppt_explain' });
+const pptGuestExplainLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 8, keyPrefix: 'ppt_guest' });
 
 const MAX_PPT_BYTES = 20 * 1024 * 1024; // 20 MB decoded limit
 const MAX_ZIP_ENTRIES = 250;
@@ -400,11 +401,14 @@ pptRouter.post(
   '/explain',
   express.json({ limit: '15mb' }),
   optionalAuth,
-  pptExplainLimiter,
+  (req: AuthedRequest, res, next) => {
+    if (!req.authUser) return pptGuestExplainLimiter(req, res, next);
+    return pptExplainLimiter(req, res, next);
+  },
   async (req: AuthedRequest, res) => {
     try {
       if (!isGeminiConfigured()) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
 
       const {

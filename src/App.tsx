@@ -15,11 +15,12 @@ import { DeviceLayoutProvider } from './lib/deviceLayout';
 import { KeyboardShortcutsProvider } from './lib/keyboardShortcuts';
 import { AppSettingsModal } from './components/edu/AppSettingsModal';
 import { KeyboardShortcutsModal } from './components/edu/KeyboardShortcutsModal';
+import { ViewTransition } from './components/edu/ViewTransition';
 import { logout as firebaseLogout } from './lib/firebase';
-import type { AuthUser, Classroom, UserRole } from './types';
+import type { AuthUser, Classroom, FounderCmsSubTab, UserRole } from './types';
 
 type ActiveRoute =
-  | { kind: 'public'; initialView?: string }
+  | { kind: 'public'; initialView?: string; initialVerifyCode?: string }
   | { kind: 'public_form'; slug: string }
   | { kind: 'auth'; portal: UserRole; inviteToken?: string | null }
   | { kind: 'dashboard' }
@@ -31,6 +32,19 @@ function getInitialRoute(): ActiveRoute {
   if (formSlug) return { kind: 'public_form', slug: formSlug };
   const invite = params.get('invite');
   if (invite) return { kind: 'auth', portal: 'teacher', inviteToken: invite };
+  const viewParam = params.get('view');
+  const codeParam = (params.get('code') || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 48);
+  if (viewParam === 'verify_cert' || viewParam === 'verify_id') {
+    return {
+      kind: 'public',
+      initialView: viewParam,
+      initialVerifyCode: codeParam || undefined,
+    };
+  }
   return { kind: 'public' };
 }
 
@@ -38,6 +52,7 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [route, setRoute] = useState<ActiveRoute>(getInitialRoute);
+  const [founderCmsTarget, setFounderCmsTarget] = useState<FounderCmsSubTab | null>(null);
 
   // Restore the signed-in user after a page refresh (token lives in sessionStorage).
   useEffect(() => {
@@ -47,7 +62,9 @@ export default function App() {
       .then((res) => {
         if (cancelled || !res.user) return;
         setUser(res.user);
-        setRoute((prev) => (prev.kind === 'public' ? { kind: 'dashboard' } : prev));
+        setRoute((prev) =>
+          prev.kind === 'public' && !prev.initialView ? { kind: 'dashboard' } : prev
+        );
       })
       .catch(() => setSessionToken(null));
     return () => {
@@ -119,6 +136,18 @@ export default function App() {
             onLogout={user ? handleLogout : undefined}
           />
           <KeyboardShortcutsModal />
+          <ViewTransition
+            transitionKey={`${route.kind}:${
+              route.kind === 'auth'
+                ? route.portal
+                : route.kind === 'dashboard'
+                  ? user?.role || ''
+                  : route.kind === 'studio'
+                    ? route.classroom.id
+                    : ''
+            }`}
+            variant="fade"
+          >
           {route.kind === 'public_form' ? (
         <PublicFormPage slug={route.slug} onBackHome={clearQueryAndGoHome} />
       ) : route.kind === 'auth' ? (
@@ -143,6 +172,8 @@ export default function App() {
             onOpenClassroom={(classroom) => setRoute({ kind: 'studio', classroom })}
             onExploreWebsite={handleExploreWebsite}
             onLogout={handleLogout}
+            initialCmsSubTab={founderCmsTarget}
+            onClearCmsTarget={() => setFounderCmsTarget(null)}
           />
         ) : user.role === 'institute' ? (
           <InstituteDashboard
@@ -196,10 +227,16 @@ export default function App() {
           onOpenPublicForm={handleOpenPublicForm}
           currentUser={user}
           initialView={route.kind === 'public' ? route.initialView : undefined}
+          initialVerifyCode={route.kind === 'public' ? route.initialVerifyCode : undefined}
           onReturnToDashboard={() => setRoute({ kind: 'dashboard' })}
+          onOpenFounderEditor={(subTab) => {
+            setFounderCmsTarget(subTab);
+            setRoute({ kind: 'dashboard' });
+          }}
           onLogout={handleLogout}
         />
       )}
+          </ViewTransition>
         </KeyboardShortcutsProvider>
       </DeviceLayoutProvider>
     </ErrorBoundary>

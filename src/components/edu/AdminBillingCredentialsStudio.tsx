@@ -35,6 +35,7 @@ import {
 interface DirectoryInstitute {
   id: string;
   name: string;
+  adminUserId?: string;
   adminName: string;
   adminEmail: string;
   phone: string;
@@ -54,7 +55,7 @@ interface DirectoryPerson {
 }
 
 type StudioMode = 'founder' | 'institute' | 'teacher' | 'student';
-type FounderSubTab = 'bills' | 'certificates' | 'teacher_ids' | 'student_ids';
+type FounderSubTab = 'bills' | 'certificates' | 'institute_ids' | 'teacher_ids' | 'student_ids';
 type InstituteSubTab = 'bills' | 'certificates' | 'campus_ids';
 
 type PreviewItem =
@@ -64,6 +65,7 @@ type PreviewItem =
 
 interface AdminBillingCredentialsStudioProps {
   mode: StudioMode;
+  initialInstituteTab?: InstituteSubTab;
 }
 
 function defaultExpiryDate(): string {
@@ -76,13 +78,14 @@ function todayDate(): string {
 
 export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStudioProps> = ({
   mode,
+  initialInstituteTab = 'bills',
 }) => {
   const isFounder = mode === 'founder';
   const isInstitute = mode === 'institute';
   const isPersonalIdMode = mode === 'teacher' || mode === 'student';
 
   const [founderTab, setFounderTab] = useState<FounderSubTab>('bills');
-  const [instituteTab, setInstituteTab] = useState<InstituteSubTab>('bills');
+  const [instituteTab, setInstituteTab] = useState<InstituteSubTab>(initialInstituteTab);
 
   const [bills, setBills] = useState<InstitutionPlanBill[]>([]);
   const [billSummary, setBillSummary] = useState({
@@ -114,7 +117,7 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
   // Founder Modals
   const [showBillModal, setShowBillModal] = useState(false);
   const [showCertModal, setShowCertModal] = useState(false);
-  const [showIdModal, setShowIdModal] = useState<'teacher' | 'student' | null>(null);
+  const [showIdModal, setShowIdModal] = useState<'institute' | 'teacher' | 'student' | null>(null);
 
   // Institute Plan Request Modal
   const [showRequestModal, setShowRequestModal] = useState(false);
@@ -160,6 +163,7 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
   const [idEmergency, setIdEmergency] = useState('');
   const [idPhotoUrl, setIdPhotoUrl] = useState('');
   const [idUploadingPhoto, setIdUploadingPhoto] = useState(false);
+  const [updatingCardPhotoId, setUpdatingCardPhotoId] = useState<string | null>(null);
   const [idValidFrom, setIdValidFrom] = useState(todayDate());
   const [idValidUntil, setIdValidUntil] = useState(defaultExpiryDate());
 
@@ -289,6 +293,53 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
       setError(err?.message || 'Photo upload failed.');
     } finally {
       setIdUploadingPhoto(false);
+    }
+  };
+
+  const handleUpdateExistingCardPhoto = async (cardId: string, file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please select a PNG, JPG, or WEBP photo for the ID card.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('ID card photo must be under 5 MB.');
+      return;
+    }
+    setUpdatingCardPhotoId(cardId);
+    setError('');
+    setNotice('');
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read photo file.'));
+        reader.readAsDataURL(file);
+      });
+      const uploadRes = await apiFetch<{ url: string }>('/api/uploads', {
+        method: 'POST',
+        body: JSON.stringify({ fileName: file.name, dataBase64 }),
+      });
+      if (!uploadRes.url) {
+        throw new Error('Photo upload did not return an image URL.');
+      }
+      const patchEndpoint = isFounder
+        ? `/api/billing-credentials/id-cards/${encodeURIComponent(cardId)}`
+        : `/api/billing-credentials/id-cards/${encodeURIComponent(cardId)}/photo`;
+      const patchRes = await apiFetch<{ card: OfficialIdCard }>(patchEndpoint, {
+        method: 'PATCH',
+        body: JSON.stringify({ photoUrl: uploadRes.url }),
+      });
+      if (patchRes.card) {
+        setIdCards((prev) => prev.map((c) => (c.id === cardId ? patchRes.card : c)));
+      } else {
+        await loadAll();
+      }
+      setNotice('Official ID card portrait photo updated.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not update ID card photo.');
+    } finally {
+      setUpdatingCardPhotoId(null);
     }
   };
 
@@ -458,8 +509,14 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
       setIdBloodGroup('');
       setIdEmergency('');
       setIdPhotoUrl('');
+      const roleLabel =
+        res.card.cardRole === 'institute'
+          ? 'Institution'
+          : res.card.cardRole === 'teacher'
+          ? 'Teacher'
+          : 'Student';
       setNotice(
-        `Official ${res.card.cardRole === 'teacher' ? 'Teacher' : 'Student'} ID Card ${res.card.cardNo} issued to ${res.card.holderName}.`
+        `Official ${roleLabel} ID Card ${res.card.cardNo} issued to ${res.card.holderName}.`
       );
       await loadAll();
       setPreview({ kind: 'id_card', data: res.card });
@@ -559,11 +616,18 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
     }
   };
 
-  const openIdModal = (role: 'teacher' | 'student') => {
-    const list = role === 'teacher' ? dirTeachers : dirStudents;
-    setIdTargetUserId(list[0]?.id || '');
-    setIdDeptOrGrade(role === 'teacher' ? 'Science & Mathematics Faculty' : 'Grade 10 · Section A');
-    setIdDesigOrRoll(role === 'teacher' ? 'Senior Educator' : 'Roll No. 101');
+  const openIdModal = (role: 'institute' | 'teacher' | 'student') => {
+    if (role === 'institute') {
+      const firstInst = dirInstitutes.find((i) => i.adminUserId);
+      setIdTargetUserId(firstInst?.adminUserId || '');
+      setIdDeptOrGrade(firstInst?.name || 'Verified Partner Institution');
+      setIdDesigOrRoll('Institution Admin / Principal');
+    } else {
+      const list = role === 'teacher' ? dirTeachers : dirStudents;
+      setIdTargetUserId(list[0]?.id || '');
+      setIdDeptOrGrade(role === 'teacher' ? 'Science & Mathematics Faculty' : 'Grade 10 · Section A');
+      setIdDesigOrRoll(role === 'teacher' ? 'Senior Educator' : 'Roll No. 101');
+    }
     setIdBloodGroup('');
     setIdEmergency('');
     setIdPhotoUrl('');
@@ -581,6 +645,10 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
     return { taxable, tax, total: taxable + tax };
   }, [billSubtotal, billDiscount, billTaxPercent]);
 
+  const instituteCards = useMemo(
+    () => idCards.filter((c) => c.cardRole === 'institute'),
+    [idCards]
+  );
   const teacherCards = useMemo(
     () => idCards.filter((c) => c.cardRole === 'teacher'),
     [idCards]
@@ -756,6 +824,13 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
               </button>
               <button
                 type="button"
+                onClick={() => openIdModal('institute')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                <Building2 className="h-3.5 w-3.5" /> Institute ID
+              </button>
+              <button
+                type="button"
                 onClick={() => openIdModal('teacher')}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
               >
@@ -840,7 +915,7 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
             {idCards.length}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            {teacherCards.length} teacher IDs · {studentCards.length} student IDs
+            {instituteCards.length} institute · {teacherCards.length} teacher · {studentCards.length} student IDs
           </p>
         </div>
       </div>
@@ -854,6 +929,7 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
                 [
                   { id: 'bills', label: `Plan Bills (${bills.length})`, icon: CreditCard },
                   { id: 'certificates', label: `School Certificates (${certificates.length})`, icon: Award },
+                  { id: 'institute_ids', label: `Institute ID Cards (${instituteCards.length})`, icon: Building2 },
                   { id: 'teacher_ids', label: `Teacher ID Cards (${teacherCards.length})`, icon: Users },
                   { id: 'student_ids', label: `Student ID Cards (${studentCards.length})`, icon: GraduationCap },
                 ] as const
@@ -1156,22 +1232,31 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
         </div>
       )}
 
-      {/* TAB CONTENT: TEACHER & STUDENT ID CARDS */}
-      {((isFounder && (founderTab === 'teacher_ids' || founderTab === 'student_ids')) ||
+      {/* TAB CONTENT: INSTITUTE, TEACHER & STUDENT ID CARDS */}
+      {((isFounder &&
+        (founderTab === 'institute_ids' ||
+          founderTab === 'teacher_ids' ||
+          founderTab === 'student_ids')) ||
         (isInstitute && instituteTab === 'campus_ids')) && (
         <div className="space-y-4">
           {isInstitute && (
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600" />
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
-                Official Teacher & Student App ID Cards are created and authorized exclusively by the EDU by DeenJourney Admin. You can view and print your campus members&apos; cards here.
+                Your Official Institution Admin ID Card is automatically issued upon approval and login. You can upload your Principal photo / logo on your Institution ID Card and print all verified campus ID cards here.
               </span>
             </div>
           )}
 
           {(() => {
             const list = isFounder
-              ? filterCards(founderTab === 'teacher_ids' ? teacherCards : studentCards)
+              ? filterCards(
+                  founderTab === 'institute_ids'
+                    ? instituteCards
+                    : founderTab === 'teacher_ids'
+                    ? teacherCards
+                    : studentCards
+                )
               : filterCards(idCards);
 
             if (list.length === 0) {
@@ -1183,12 +1268,23 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
                       <button
                         type="button"
                         onClick={() =>
-                          openIdModal(founderTab === 'teacher_ids' ? 'teacher' : 'student')
+                          openIdModal(
+                            founderTab === 'institute_ids'
+                              ? 'institute'
+                              : founderTab === 'teacher_ids'
+                              ? 'teacher'
+                              : 'student'
+                          )
                         }
                         className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600"
                       >
                         <Plus className="h-3.5 w-3.5" /> Issue{' '}
-                        {founderTab === 'teacher_ids' ? 'Teacher' : 'Student'} ID Card
+                        {founderTab === 'institute_ids'
+                          ? 'Institution'
+                          : founderTab === 'teacher_ids'
+                          ? 'Teacher'
+                          : 'Student'}{' '}
+                        ID Card
                       </button>
                     </div>
                   )}
@@ -1213,8 +1309,39 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
                         <Printer className="h-3.5 w-3.5" /> Print / Save PDF
                       </button>
 
+                      {isInstitute && card.cardRole === 'institute' && (
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+                          <Upload className="h-3 w-3" />
+                          {updatingCardPhotoId === card.id ? 'Uploading...' : 'Upload Photo'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            disabled={updatingCardPhotoId === card.id}
+                            className="hidden"
+                            onChange={(e) => {
+                              handleUpdateExistingCardPhoto(card.id, e.target.files?.[0] || null);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      )}
+
                       {isFounder && (
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+                            <Upload className="h-3 w-3" />
+                            {updatingCardPhotoId === card.id ? 'Uploading...' : 'Update Photo'}
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              disabled={updatingCardPhotoId === card.id}
+                              className="hidden"
+                              onChange={(e) => {
+                                handleUpdateExistingCardPhoto(card.id, e.target.files?.[0] || null);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
                           <button
                             type="button"
                             disabled={busy}
@@ -1734,7 +1861,13 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
             <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
               <div>
                 <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Issue Official {showIdModal === 'teacher' ? 'Teacher' : 'Student'} App ID Card
+                  Issue Official{' '}
+                  {showIdModal === 'institute'
+                    ? 'Institution'
+                    : showIdModal === 'teacher'
+                    ? 'Teacher'
+                    : 'Student'}{' '}
+                  App ID Card
                 </h3>
                 <p className="text-xs text-slate-500">
                   Admin-only issuance. Appears immediately in the {showIdModal}&apos;s dashboard.
@@ -1748,7 +1881,13 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
             <div className="mt-4 space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Select {showIdModal === 'teacher' ? 'Teacher' : 'Student'} Account
+                  Select{' '}
+                  {showIdModal === 'institute'
+                    ? 'Institution Admin'
+                    : showIdModal === 'teacher'
+                    ? 'Teacher'
+                    : 'Student'}{' '}
+                  Account
                 </label>
                 <select
                   required
@@ -1757,38 +1896,66 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                 >
                   <option value="">Choose account...</option>
-                  {(showIdModal === 'teacher' ? dirTeachers : dirStudents).map((person) => (
-                    <option key={person.id} value={person.id}>
-                      {person.name} ({person.email}) — {person.instituteName}
-                    </option>
-                  ))}
+                  {showIdModal === 'institute'
+                    ? dirInstitutes
+                        .filter((inst) => Boolean(inst.adminUserId))
+                        .map((inst) => (
+                          <option key={inst.id} value={inst.adminUserId}>
+                            {inst.adminName || inst.name} ({inst.adminEmail}) — {inst.name}
+                          </option>
+                        ))
+                    : (showIdModal === 'teacher' ? dirTeachers : dirStudents).map((person) => (
+                        <option key={person.id} value={person.id}>
+                          {person.name} ({person.email}) — {person.instituteName}
+                        </option>
+                      ))}
                 </select>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {showIdModal === 'teacher' ? 'Department / Subject' : 'Grade / Class'}
+                    {showIdModal === 'institute'
+                      ? 'Institution / Campus'
+                      : showIdModal === 'teacher'
+                      ? 'Department / Subject'
+                      : 'Grade / Class'}
                   </label>
                   <input
                     type="text"
                     required
                     value={idDeptOrGrade}
                     onChange={(e) => setIdDeptOrGrade(e.target.value)}
-                    placeholder={showIdModal === 'teacher' ? 'Mathematics Faculty' : 'Grade 10 · Section A'}
+                    placeholder={
+                      showIdModal === 'institute'
+                        ? 'Al-Noor International Academy'
+                        : showIdModal === 'teacher'
+                        ? 'Mathematics Faculty'
+                        : 'Grade 10 · Section A'
+                    }
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {showIdModal === 'teacher' ? 'Designation / Faculty ID' : 'Roll Number / Reg ID'}
+                    {showIdModal === 'institute'
+                      ? 'Official Title / Role'
+                      : showIdModal === 'teacher'
+                      ? 'Designation / Faculty ID'
+                      : 'Roll Number / Reg ID'}
                   </label>
                   <input
                     type="text"
                     required
                     value={idDesigOrRoll}
                     onChange={(e) => setIdDesigOrRoll(e.target.value)}
-                    placeholder={showIdModal === 'teacher' ? 'Senior Mathematics Teacher' : 'Roll No. 10-A-04'}
+                    placeholder={
+                      showIdModal === 'institute'
+                        ? 'Institution Admin / Principal'
+                        : showIdModal === 'teacher'
+                        ? 'Senior Mathematics Teacher'
+                        : 'Roll No. 10-A-04'
+                    }
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
@@ -1823,26 +1990,44 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Portrait Photo (Optional — Upload or Leave Blank for Initials Badge)
+                  ID Card Portrait Photo (Recommended — Uploaded Photo Appears on Official Photo ID Card)
                 </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                    <Upload className="h-3.5 w-3.5" />
-                    {idUploadingPhoto ? 'Uploading...' : 'Upload Photo'}
+                <div className="flex flex-wrap items-center gap-3">
+                  {idPhotoUrl ? (
+                    <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-lg border-2 border-blue-200 bg-slate-100 shadow-xs">
+                      <img
+                        src={idPhotoUrl}
+                        alt="ID portrait preview"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-[10px] font-medium text-slate-400 dark:border-slate-700 dark:bg-slate-800">
+                      Photo
+                    </div>
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      <Upload className="h-3.5 w-3.5" />
+                      {idUploadingPhoto ? 'Uploading...' : idPhotoUrl ? 'Change Photo' : 'Upload Photo'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleUploadIdPhoto(e.target.files?.[0] || null);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
                     <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="hidden"
-                      onChange={(e) => handleUploadIdPhoto(e.target.files?.[0] || null)}
+                      type="text"
+                      value={idPhotoUrl}
+                      onChange={(e) => setIdPhotoUrl(e.target.value)}
+                      placeholder="Or paste https:// photo URL"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
                     />
-                  </label>
-                  <input
-                    type="text"
-                    value={idPhotoUrl}
-                    onChange={(e) => setIdPhotoUrl(e.target.value)}
-                    placeholder="Or paste https:// photo URL"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
+                  </div>
                 </div>
               </div>
 
@@ -1885,7 +2070,15 @@ export const AdminBillingCredentialsStudio: React.FC<AdminBillingCredentialsStud
                 disabled={busy || idUploadingPhoto}
                 className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600"
               >
-                {busy ? 'Issuing...' : `Issue Official ${showIdModal === 'teacher' ? 'Teacher' : 'Student'} ID`}
+                {busy
+                  ? 'Issuing...'
+                  : `Issue Official ${
+                      showIdModal === 'institute'
+                        ? 'Institution'
+                        : showIdModal === 'teacher'
+                        ? 'Teacher'
+                        : 'Student'
+                    } ID`}
               </button>
             </div>
           </form>
@@ -2055,7 +2248,13 @@ const DocumentPreviewModal: React.FC<{
       ? `Official Plan Bill · ${preview.data.billNo}`
       : preview.kind === 'certificate'
       ? `Official Institution Certificate · ${preview.data.certNo}`
-      : `Official ${preview.data.cardRole === 'teacher' ? 'Teacher' : 'Student'} ID Card · ${preview.data.cardNo}`;
+      : `Official ${
+          preview.data.cardRole === 'institute'
+            ? 'Institution'
+            : preview.data.cardRole === 'teacher'
+            ? 'Teacher'
+            : 'Student'
+        } ID Card · ${preview.data.cardNo}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-6">

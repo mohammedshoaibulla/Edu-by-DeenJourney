@@ -13,6 +13,12 @@
     color: #0f172a;
     background-color: #ffffff;
     -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    overscroll-behavior-y: none;
   }
 
   html.dark {
@@ -24,10 +30,64 @@
     font-family: var(--font-display);
     text-wrap: balance;
   }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Mobile safe-area helper for fixed bottom tab bars on notched phones */
+.pb-safe {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+.mobile-scroll-x {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.mobile-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Prevent iOS Safari & Android Chrome auto-zoom on form field tap */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes subtleFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-view-enter {
+  animation: subtleFadeSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-view-enter {
+    animation: none;
+  }
 }
 
 /* Adaptive Device View Modes (Phone / Tablet / Desktop + Accessibility) */
@@ -66,9 +126,9 @@ html[data-device-mode="tablet"] [data-adaptive-content] .lg\:grid-cols-3:not(.ke
 
 /* Touch-friendly target sizing for Phone & Tablet comfort */
 html[data-touch-friendly="true"] [data-adaptive-content] button:not(.compact-btn),
-html[data-touch-friendly="true"] [data-adaptive-content] input:not([type="checkbox"]):not([type="radio"]),
+html[data-touch-friendly="true"] [data-adaptive-content] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 html[data-touch-friendly="true"] [data-adaptive-content] select {
-  min-height: 42px;
+  min-height: 44px;
 }
 
 /* Official Google Sign-In Material Button */

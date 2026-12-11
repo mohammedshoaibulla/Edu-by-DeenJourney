@@ -16,7 +16,7 @@ import {
   type AuthedRequest,
   type SessionPayload,
 } from './auth';
-import { generateFreeContent, isGeminiConfigured } from './geminiClient';
+import { formatGeminiError, generateFreeContent, isGeminiConfigured } from './geminiClient';
 import { filterBrainDashboardByRole } from './roleDataFilter';
 
 const eduRouter = Router();
@@ -411,7 +411,7 @@ eduRouter.post(
   async (req: AuthedRequest, res) => {
     try {
       if (!isGeminiConfigured()) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const quota = checkAiQuota(user);
@@ -613,7 +613,7 @@ Generate:
       });
     } catch (err: any) {
       console.error('Classroom Brain report error:', err);
-      return res.status(500).json({ error: err?.message || 'Failed to generate Classroom Brain report.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Failed to generate Classroom Brain report.') });
     }
   }
 );
@@ -1034,8 +1034,8 @@ eduRouter.delete('/tutor/history', requireRole('student'), (req: AuthedRequest, 
 
 eduRouter.post('/tutor/chat', requireRole('student'), aiLimiter, async (req: AuthedRequest, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+    if (!isGeminiConfigured()) {
+      return res.status(503).json({ error: 'AI service is currently unavailable.' });
     }
     const user = req.authUser!;
     const quota = checkAiQuota(user);
@@ -1157,7 +1157,7 @@ ${cleanMsg}`;
     });
   } catch (err: any) {
     console.error('Personal AI Tutor error:', err);
-    return res.status(500).json({ error: err?.message || 'Personal AI Tutor failed.' });
+    return res.status(500).json({ error: formatGeminiError(err, 'Personal AI Tutor failed.') });
   }
 });
 
@@ -1294,8 +1294,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const { classroomId } = req.body || {};
@@ -1358,7 +1358,7 @@ ${openDoubts.map((d) => `ID: ${d.id} | Topic: ${d.topic_tag} | Question: ${d.que
       logAiUsage(user.uid, user.role, 'doubt_box_ai_cluster');
       return res.json({ updatedCount: (parsed.items || []).length });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'AI doubt grouping failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'AI doubt grouping failed.') });
     }
   }
 );
@@ -1433,8 +1433,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const quota = checkAiQuota(user);
@@ -1574,7 +1574,7 @@ Keep answer keys and explanations separate in answerKey.`,
         },
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Worksheet generation failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Worksheet generation failed.') });
     }
   }
 );
@@ -1704,8 +1704,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const { classroomId, transcript = '', recordingConsent = false } = req.body || {};
@@ -1870,7 +1870,7 @@ ${String(transcript || '').slice(0, 4000)}`,
         },
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Lesson-to-notes conversion failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Lesson-to-notes conversion failed.') });
     }
   }
 );
@@ -2024,8 +2024,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const {
@@ -2107,7 +2107,7 @@ Each question must have exactly 4 distinct options and a 0-based correctIndex (0
       logAiUsage(user.uid, user.role, 'arena_generate');
       return res.status(201).json({ id, ok: true });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Could not create Live Learning Arena.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Could not create Live Learning Arena.') });
     }
   }
 );
@@ -2196,8 +2196,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const { classroomId, imageBase64, subject = 'Science', hint = '' } = req.body || {};
@@ -2310,7 +2310,7 @@ Provide 4 to 6 animated steps with narration, plus 4 to 7 positioned nodes (x: 8
         },
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Draw-to-Animation generation failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Draw-to-Animation generation failed.') });
     }
   }
 );
@@ -2573,8 +2573,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const {
@@ -2687,7 +2687,7 @@ Marks across questions in each version should sum to ${marks}.`,
       logAiUsage(user.uid, user.role, 'exam_generate');
       return res.status(201).json({ id, ok: true });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Exam generation failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'Exam generation failed.') });
     }
   }
 );
@@ -2790,8 +2790,8 @@ eduRouter.post(
   aiLimiter,
   async (req: AuthedRequest, res) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured.' });
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const user = req.authUser!;
       const subId = String(req.params.subId || '');
@@ -2878,7 +2878,7 @@ Student Answer: ${answers[q.id] || '(No answer submitted)'}`
         overallFeedback: String(parsed.overallFeedback || ''),
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'AI evaluation assistant failed.' });
+      return res.status(500).json({ error: formatGeminiError(err, 'AI evaluation assistant failed.') });
     }
   }
 );

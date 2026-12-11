@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Award,
+  BarChart3,
   BookOpen,
   Bot,
   Brain,
@@ -57,6 +58,9 @@ import { ConductGovernancePanel } from './edu/ConductGovernancePanel';
 import { PrivacyPolicyContent } from './edu/PrivacyPolicyView';
 import { ClassroomResourcesPanel } from './edu/ClassroomResourcesPanel';
 import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
+import { SelfDeactivateAccountCard } from './edu/SelfDeactivateAccountCard';
+import { StudentScholarshipPanel } from './edu/StudentScholarshipPanel';
+import { StudentAnalyticsPanel } from './edu/StudentAnalyticsPanel';
 import {
   DashboardSearchBar,
   matchesSearchQuery,
@@ -77,6 +81,7 @@ interface StudentDashboardProps {
 
 type StudentTab =
   | 'classes'
+  | 'analytics'
   | 'id_card'
   | 'resources'
   | 'timetable'
@@ -91,6 +96,7 @@ type StudentTab =
   | 'homework'
   | 'attendance'
   | 'fees'
+  | 'scholarships'
   | 'recordings'
   | 'conduct'
   | 'privacy_policy'
@@ -190,6 +196,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const navItems: AdaptiveNavItem<StudentTab>[] = [
     { id: 'classes', label: 'My Classrooms', shortLabel: 'Classes', icon: Video },
+    { id: 'analytics', label: 'Analytics & Trends', shortLabel: 'Analytics', icon: BarChart3 },
     { id: 'id_card', label: 'My Student ID Card', shortLabel: 'ID Card', icon: IdCard },
     { id: 'resources', label: 'Learning Resources', shortLabel: 'Resources', icon: FolderOpen },
     { id: 'timetable', label: 'Smart Timetable', shortLabel: 'Schedule', icon: CalendarClock },
@@ -204,6 +211,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     { id: 'homework', label: 'Homework & Marks', shortLabel: 'Homework', icon: BookOpen },
     { id: 'attendance', label: 'My Attendance', shortLabel: 'Attend', icon: CalendarCheck },
     { id: 'fees', label: 'Fees & Receipts', shortLabel: 'Fees', icon: Receipt },
+    { id: 'scholarships', label: 'Scholarships', shortLabel: 'Scholarships', icon: GraduationCap },
     { id: 'recordings', label: 'Recordings & Notes', shortLabel: 'Videos', icon: Film },
     { id: 'conduct', label: 'Report Conduct Issue', shortLabel: 'Report', icon: Flag },
     { id: 'privacy_policy', label: 'Privacy Policy', shortLabel: 'Privacy', icon: ShieldCheck },
@@ -215,7 +223,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       <AdaptiveDashboardShell
         portalSubtitle="Student Portal"
         navItems={navItems}
-        primaryPhoneTabIds={['classes', 'homework', 'timetable', 'tutor']}
+        primaryPhoneTabIds={['classes', 'analytics', 'homework', 'tutor']}
         activeTab={tab}
         onSelectTab={setTab}
         headerExtra={<NotificationsBell />}
@@ -270,6 +278,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
           {tab === 'classes' && (
             <div className="space-y-6">
+              {/* Live Coursework & Score Analytics Overview */}
+              <StudentAnalyticsPanel
+                user={user}
+                classrooms={classrooms}
+                homeworkTasks={homeworkTasks}
+                darkMode={darkMode}
+                compact
+                onNavigateTab={(nextTab) => setTab(nextTab)}
+              />
+
               {/* Unique Parent Access Key Card */}
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50/60 p-4 dark:border-blue-900/50 dark:bg-blue-950/30">
                 <div className="flex items-start gap-3">
@@ -324,10 +342,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               >
                 <div className="flex-1 min-w-52">
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Join Online Class by Room Code
+                    Join Class by Room Code (Online or Offline)
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Enter the 6-character code shared by your teacher to join the live Google Meet & Smart Whiteboard.
+                    Enter the 6-character code shared by your teacher to access live classes, Smart Board notes, resources, and attendance.
                   </p>
                 </div>
                 <input
@@ -344,7 +362,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Video className="h-4 w-4" />
-                  {joining ? 'Joining...' : 'Join Online Class'}
+                  {joining ? 'Joining...' : 'Join Class'}
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </form>
@@ -353,11 +371,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <EmptyStateIllustration
                   variant="classrooms"
                   title="No active classrooms yet"
-                  description="You have not enrolled in any online classrooms yet. Enter your teacher's 6-character room code above to unlock live lessons and collaborative whiteboards."
+                  description="You have not enrolled in any online or offline classrooms yet. Enter your teacher's 6-character room code above to unlock lessons, Smart Board notes, and learning resources."
                   steps={[
                     'Ask your teacher for a 6-character room code',
-                    'Enter the code above and click Join Online Class',
-                    'Open Google Meet or the Live Whiteboard anytime',
+                    'Enter the code above and click Join Class',
+                    'Open Google Meet, Smart Board notes, or classroom resources anytime',
                   ]}
                 />
               ) : (() => {
@@ -378,51 +396,85 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 }
                 return (
                 <div className="grid gap-4 md:grid-cols-2">
-                  {filteredClassrooms.map((cls) => (
-                    <div
-                      key={cls.id}
-                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-                    >
-                      <div>
-                        <p className="font-mono text-xs text-slate-500">
-                          {cls.roomCode} · {cls.subject}
-                        </p>
-                        <h3 className="mt-1 text-base font-semibold">{cls.title}</h3>
-                        <p className="mt-1 text-xs text-slate-500">Teacher: {cls.hostName}</p>
-                        {cls.scheduledAt && (
-                          <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-slate-500">
-                            <Calendar className="h-3.5 w-3.5" />
-                            Scheduled: {new Date(cls.scheduledAt).toLocaleString()}
-                          </p>
-                        )}
-                      </div>
-                      <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-                        {cls.meetUri && (
-                          <a
-                            href={cls.meetUri}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  {filteredClassrooms.map((cls) => {
+                    const isOffline = cls.classMode === 'offline';
+                    return (
+                      <div
+                        key={cls.id}
+                        className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                                isOffline
+                                  ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              }`}
+                            >
+                              {isOffline ? 'Offline Campus' : 'Online'}
+                            </span>
+                            <p className="font-mono text-xs text-slate-500">
+                              {cls.roomCode} · {cls.subject}
+                            </p>
+                          </div>
+                          <h3 className="mt-1 text-base font-semibold">{cls.title}</h3>
+                          <p className="mt-1 text-xs text-slate-500">Teacher: {cls.hostName}</p>
+                          {isOffline && (cls.roomLocation || cls.batchTiming) && (
+                            <p className="mt-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                              {cls.roomLocation || 'Campus Classroom'}
+                              {cls.batchTiming ? ` · ${cls.batchTiming}` : ''}
+                            </p>
+                          )}
+                          {cls.scheduledAt && (
+                            <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-slate-500">
+                              <Calendar className="h-3.5 w-3.5" />
+                              Scheduled: {new Date(cls.scheduledAt).toLocaleString()}
+                            </p>
+                          )}
+                        </div>
+                        <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                          {!isOffline && cls.meetUri && (
+                            <a
+                              href={cls.meetUri}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                            >
+                              <Video className="h-3.5 w-3.5" />
+                              Join Google Meet
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenClassroom(cls)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white ${
+                              isOffline
+                                ? 'bg-indigo-600 hover:bg-indigo-700'
+                                : 'bg-slate-900 hover:bg-slate-800 dark:bg-blue-600'
+                            }`}
                           >
-                            <Video className="h-3.5 w-3.5" />
-                            Join Google Meet
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenClassroom(cls)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600"
-                        >
-                          <PenTool className="h-3.5 w-3.5" />
-                          Open Live Whiteboard
-                        </button>
+                            <PenTool className="h-3.5 w-3.5" />
+                            {isOffline ? 'View Smart Board Notes' : 'Open Live Whiteboard'}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 );
               })()}
             </div>
+          )}
+
+          {tab === 'analytics' && (
+            <StudentAnalyticsPanel
+              user={user}
+              classrooms={classrooms}
+              homeworkTasks={homeworkTasks}
+              darkMode={darkMode}
+              onNavigateTab={(nextTab) => setTab(nextTab)}
+            />
           )}
 
           {tab === 'homework' && (
@@ -495,7 +547,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             />
           )}
 
-          {tab === 'id_card' && <AdminBillingCredentialsStudio mode="student" />}
+          {tab === 'id_card' && (
+            <div className="space-y-6">
+              <AdminBillingCredentialsStudio mode="student" />
+              <SelfDeactivateAccountCard role="student" onDeactivated={onLogout} />
+            </div>
+          )}
 
           {tab === 'explain_ppt' && <PptExplainerStudio userUid={user.id} />}
 
@@ -516,6 +573,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           )}
 
           {tab === 'fees' && <FeeManagementPanel role="student" />}
+
+          {tab === 'scholarships' && <StudentScholarshipPanel user={user} />}
 
           {tab === 'tutor' && <PersonalTutorPanel classrooms={classrooms} />}
 
@@ -539,6 +598,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             <div className="space-y-8">
               <OfflineClassroomManager user={user} classrooms={classrooms} />
               <PrivacyAuditPanel user={user} />
+              <SelfDeactivateAccountCard role="student" onDeactivated={onLogout} />
             </div>
           )}
       </AdaptiveDashboardShell>

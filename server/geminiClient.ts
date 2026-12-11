@@ -89,17 +89,38 @@ function shouldFallbackToSecondary(err: any): boolean {
   );
 }
 
+function sanitizeSecretFragments(text: string): string {
+  return text
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[redacted]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[redacted]')
+    .replace(/(x-goog-api-key[:\s=]+)[^\s"',}]+/gi, '$1[redacted]');
+}
+
 export function formatGeminiError(err: any, fallbackMessage: string): string {
   const raw = String(err?.message || '').trim();
   if (!raw) return fallbackMessage;
+  let candidate = raw;
   try {
     const parsed = JSON.parse(raw);
     const nested = parsed?.error?.message || parsed?.message;
-    if (nested) return String(nested);
+    if (nested) candidate = String(nested);
   } catch {
     // Plain-text error message
   }
-  return raw.length > 260 ? `${raw.slice(0, 260)}...` : raw;
+  const lower = candidate.toLowerCase();
+  if (
+    lower.includes('api key') ||
+    lower.includes('api_key') ||
+    lower.includes('gemini_api_key') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('permission_denied') ||
+    lower.includes('invalid_argument')
+  ) {
+    return 'AI service is temporarily unavailable. Please contact the platform administrator.';
+  }
+  const safe = sanitizeSecretFragments(candidate);
+  return safe.length > 240 ? `${safe.slice(0, 240)}...` : safe;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -117,7 +138,7 @@ export async function generateFreeContent(params: {
   model?: string;
 }) {
   if (!isGeminiConfigured()) {
-    throw new Error('GEMINI_API_KEY is not configured in server secrets.');
+    throw new Error('AI service is currently unavailable.');
   }
 
   const primaryModel = params.model || resolveFreeGeminiModel();

@@ -1,32 +1,15 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { db } from './database';
 import type { Request, Response, NextFunction } from 'express';
 import type { UserRole } from '../src/types';
 
-// Session signing key. Uses SESSION_SECRET when set; otherwise a random key is generated ONCE and
-// persisted in data/.session_secret so users are not logged out every time the server restarts.
+// Session signing key: read from process.env.SESSION_SECRET when configured,
+// with a cryptographically random in-memory fallback (never written to disk).
 function loadSessionSecret(): string {
-  const fromEnv = process.env.SESSION_SECRET;
-  if (fromEnv && fromEnv.length >= 16) return fromEnv;
-  const dataDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
-  const file = path.join(dataDir, '.session_secret');
-  try {
-    const existing = fs.readFileSync(file, 'utf8').trim();
-    if (existing.length >= 32) return existing;
-  } catch {
-    // fall through and create
-  }
-  const fresh = crypto.randomBytes(32).toString('hex');
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(file, fresh, { mode: 0o600 });
-  } catch {
-    // read-only filesystem: fall back to an in-memory key
-  }
-  return fresh;
+  const fromEnv = (process.env.SESSION_SECRET || '').trim();
+  if (fromEnv.length >= 16) return fromEnv;
+  return crypto.randomBytes(32).toString('hex');
 }
 const SESSION_SECRET = loadSessionSecret();
 

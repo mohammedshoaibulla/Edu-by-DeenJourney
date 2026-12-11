@@ -1,20 +1,24 @@
-// Bearer token store. Kept in memory and mirrored to sessionStorage (cleared when the tab closes,
-// never localStorage) so a page refresh during a live class does not sign the user out.
-const TOKEN_KEY = 'deskboard.session';
+// Bearer token store kept strictly in JavaScript memory (never written to localStorage/sessionStorage).
+const LEGACY_TOKEN_KEY = 'deskboard.session';
 let sessionToken: string | null = null;
+
+// Clean up any legacy token left in browser storage from earlier versions
 try {
-  sessionToken = sessionStorage.getItem(TOKEN_KEY);
+  sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
 } catch {
-  sessionToken = null;
+  // Ignore when browser storage is restricted
 }
 
 export function setSessionToken(token: string | null) {
   sessionToken = token;
-  try {
-    if (token) sessionStorage.setItem(TOKEN_KEY, token);
-    else sessionStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // storage blocked (private mode): in-memory only
+  if (!token) {
+    try {
+      sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -72,3 +76,43 @@ export function downloadCsvFile(fileName: string, headers: string[], rows: (stri
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export async function downloadAuthenticatedCsv(
+  path: string,
+  fallbackFileName: string
+): Promise<{ fileName: string; rowCount: number | null }> {
+  const headers = new Headers();
+  if (sessionToken) {
+    headers.set('Authorization', `Bearer ${sessionToken}`);
+  }
+  const res = await fetch(path, { method: 'GET', headers });
+  if (!res.ok) {
+    let errMsg = `Export failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.error) errMsg = data.error;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(errMsg);
+  }
+
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = /filename="([^"]+)"/i.exec(disposition);
+  const fileName = match?.[1] || fallbackFileName;
+  const rowCountHeader = res.headers.get('X-Export-Row-Count');
+  const rowCount = rowCountHeader !== null ? Number(rowCountHeader) : null;
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return { fileName, rowCount: Number.isFinite(rowCount) ? rowCount : null };
+}
+

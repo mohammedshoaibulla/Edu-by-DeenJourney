@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 280" width="240" height="280">
+  <defs>
+    <linearGradient id="bgT" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <linearGradient id="coatT" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="280" fill="url(#bgT)"/>
+  <circle cx="120" cy="100" r="46" fill="#d6a57c"/>
+  <path d="M72 96 C72 52 168 52 168 96 C168 122 158 148 152 158 L88 158 C82 148 72 122 72 96 Z" fill="#1e3a5f" opacity="0.92"/>
+  <ellipse cx="120" cy="102" rx="33" ry="38" fill="#e2b48d"/>
+  <circle cx="108" cy="99" r="3.2" fill="#1e293b"/>
+  <circle cx="132" cy="99" r="3.2" fill="#1e293b"/>
+  <path d="M111 118 Q120 125 129 118" fill="none" stroke="#8a5438" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M44 280 C48 205 78 178 120 178 C162 178 192 205 196 280 Z" fill="url(#coatT)"/>
+  <path d="M98 178 L120 218 L142 178 Z" fill="#f8fafc"/>
+  <path d="M114 198 L120 226 L126 198 Z" fill="#0284c7"/>
+</svg>

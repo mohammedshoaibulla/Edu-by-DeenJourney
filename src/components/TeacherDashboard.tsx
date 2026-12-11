@@ -66,6 +66,7 @@ import { LoginApprovalsPanel } from './edu/LoginApprovalsPanel';
 import { AccountApprovalLetterStudio } from './edu/AccountApprovalLetterStudio';
 import { TeacherHiringPanel } from './edu/TeacherHiringPanel';
 import { AdminBillingCredentialsStudio } from './edu/AdminBillingCredentialsStudio';
+import { SelfDeactivateAccountCard } from './edu/SelfDeactivateAccountCard';
 import { StatusBadge } from './edu/StatusBadge';
 import {
   DashboardSearchBar,
@@ -149,6 +150,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   useEscapeKey(Boolean(activeVideo), () => setActiveVideo(null));
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('Mathematics');
+  const [classMode, setClassMode] = useState<'online' | 'offline'>('online');
+  const [roomLocation, setRoomLocation] = useState('');
+  const [batchTiming, setBatchTiming] = useState('');
   const [surface, setSurface] = useState<BoardSurface>('whiteboard');
   const [scheduleInput, setScheduleInput] = useState('');
   const [meetUri, setMeetUri] = useState('');
@@ -253,6 +257,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const handleCreateClassroom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    if (classMode === 'offline' && !roomLocation.trim()) {
+      setError('Offline classes require a Physical Room / Hall number.');
+      return;
+    }
     setError('');
     try {
       const scheduledAt = scheduleInput ? new Date(scheduleInput).getTime() : null;
@@ -261,15 +269,21 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         body: JSON.stringify({
           title: title.trim(),
           subject: subject.trim() || 'General',
+          classMode,
+          roomLocation: classMode === 'offline' ? roomLocation.trim() : '',
+          batchTiming: batchTiming.trim(),
+          smartBoardMode: true,
           defaultSurface: surface,
           scheduledAt,
-          meetUri,
-          meetSpaceName,
+          meetUri: classMode === 'online' ? meetUri : '',
+          meetSpaceName: classMode === 'online' ? meetSpaceName : '',
           allowStudentDrawing: true,
         }),
       });
       setShowCreate(false);
       setTitle('');
+      setRoomLocation('');
+      setBatchTiming('');
       setMeetUri('');
       setMeetSpaceName('');
       setScheduleInput('');
@@ -277,7 +291,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       if (!scheduledAt) {
         onOpenClassroom(res.classroom);
       } else {
-        setNotice('Scheduled classroom created.');
+        setNotice(
+          classMode === 'offline'
+            ? 'Offline campus classroom scheduled with Smart Board ready.'
+            : 'Scheduled online classroom created.'
+        );
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to create classroom.');
@@ -583,93 +601,129 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 }
                 return (
                 <div className="grid gap-4 md:grid-cols-2">
-                  {filteredClassrooms.map((cls) => (
-                    <div
-                      key={cls.id}
-                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between text-xs text-slate-500">
-                          <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
-                            ROOM: {cls.roomCode}
-                          </span>
-                          <span>{cls.subject}</span>
-                        </div>
-                        <h3 className="mt-1.5 text-base font-semibold">{cls.title}</h3>
-                        {cls.scheduledAt && (
-                          <p className="mt-1 text-xs text-slate-500">
-                            Scheduled: {new Date(cls.scheduledAt).toLocaleString()}
-                          </p>
-                        )}
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          {cls.meetUri ? (
-                            <>
-                              <a
-                                href={cls.meetUri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  {filteredClassrooms.map((cls) => {
+                    const isOffline = cls.classMode === 'offline';
+                    return (
+                      <div
+                        key={cls.id}
+                        className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                                  isOffline
+                                    ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                    : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                }`}
                               >
-                                <Video className="h-3.5 w-3.5" />
-                                Join Google Meet
-                              </a>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyClassMeet(cls.id, cls.meetUri!)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                                title="Copy Google Meet Link"
-                              >
-                                {copiedMeetId === cls.id ? (
-                                  <>
-                                    <Check className="h-3.5 w-3.5 text-emerald-600" /> Copied
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3.5 w-3.5" /> Copy Meet Link
-                                  </>
-                                )}
-                              </button>
-                            </>
+                                {isOffline ? 'Offline Campus' : 'Online'}
+                              </span>
+                              <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
+                                ROOM: {cls.roomCode}
+                              </span>
+                            </div>
+                            <span>{cls.subject}</span>
+                          </div>
+                          <h3 className="mt-1.5 text-base font-semibold">{cls.title}</h3>
+                          {cls.scheduledAt && (
+                            <p className="mt-1 text-xs text-slate-500">
+                              Scheduled: {new Date(cls.scheduledAt).toLocaleString()}
+                            </p>
+                          )}
+                          {isOffline ? (
+                            <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-indigo-200">
+                              <div className="font-semibold">
+                                {cls.roomLocation || 'Physical Campus Classroom'}
+                              </div>
+                              {cls.batchTiming && (
+                                <div className="mt-0.5 text-[11px] opacity-85">
+                                  Batch Timing: {cls.batchTiming}
+                                </div>
+                              )}
+                              <div className="mt-0.5 text-[11px] opacity-75">
+                                Smart Board / Projector Whiteboard Ready
+                              </div>
+                            </div>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleAttachMeetToClass(cls)}
-                              disabled={attachingMeetId === cls.id}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-                            >
-                              <Video className="h-3.5 w-3.5" />
-                              {attachingMeetId === cls.id
-                                ? 'Creating Google Meet...'
-                                : 'Create Google Meet'}
-                            </button>
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              {cls.meetUri ? (
+                                <>
+                                  <a
+                                    href={cls.meetUri}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                                  >
+                                    <Video className="h-3.5 w-3.5" />
+                                    Join Google Meet
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyClassMeet(cls.id, cls.meetUri!)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                    title="Copy Google Meet Link"
+                                  >
+                                    {copiedMeetId === cls.id ? (
+                                      <>
+                                        <Check className="h-3.5 w-3.5 text-emerald-600" /> Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3.5 w-3.5" /> Copy Meet Link
+                                      </>
+                                    )}
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAttachMeetToClass(cls)}
+                                  disabled={attachingMeetId === cls.id}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                >
+                                  <Video className="h-3.5 w-3.5" />
+                                  {attachingMeetId === cls.id
+                                    ? 'Creating Google Meet...'
+                                    : 'Create Google Meet'}
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
-                      </div>
-                      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
-                        <span className="text-xs text-slate-500">
-                          {cls.activeCount || 0} active in Studio
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setDeleteClass(cls)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-rose-200 hover:text-rose-600 dark:border-slate-700"
-                            title="Delete classroom"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenClassroom(cls)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600"
-                          >
-                            <PenTool className="h-3.5 w-3.5" />
-                            Open Smart Whiteboard
-                          </button>
+                        <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+                          <span className="text-xs text-slate-500">
+                            {isOffline
+                              ? 'Smart Board Mode'
+                              : `${cls.activeCount || 0} active in Studio`}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDeleteClass(cls)}
+                              className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-rose-200 hover:text-rose-600 dark:border-slate-700"
+                              title="Delete classroom"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenClassroom(cls)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white ${
+                                isOffline
+                                  ? 'bg-indigo-600 hover:bg-indigo-700'
+                                  : 'bg-slate-900 hover:bg-slate-800 dark:bg-blue-600'
+                              }`}
+                            >
+                              <PenTool className="h-3.5 w-3.5" />
+                              {isOffline ? 'Open Smart Board' : 'Open Smart Whiteboard'}
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 );
               })()}
@@ -915,13 +969,19 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             />
           )}
 
-          {tab === 'id_card' && <AdminBillingCredentialsStudio mode="teacher" />}
+          {tab === 'id_card' && (
+            <div className="space-y-6">
+              <AdminBillingCredentialsStudio mode="teacher" />
+              <SelfDeactivateAccountCard role="teacher" onDeactivated={onLogout} />
+            </div>
+          )}
 
           {tab === 'offline_privacy' && (
             <div className="space-y-8">
               <PrivacyPolicyContent />
               <OfflineClassroomManager user={user} classrooms={classrooms} />
               <PrivacyAuditPanel user={user} />
+              <SelfDeactivateAccountCard role="teacher" onDeactivated={onLogout} />
             </div>
           )}
       </AdaptiveDashboardShell>
@@ -937,6 +997,36 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </button>
             </div>
             <form onSubmit={handleCreateClassroom} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium">Class Mode *</label>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setClassMode('online')}
+                    className={`rounded-lg border px-3 py-2 text-left transition ${
+                      classMode === 'online'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/40 dark:text-emerald-200'
+                        : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">Online Class</div>
+                    <div className="text-[10px] opacity-75">Google Meet + Live Whiteboard</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClassMode('offline')}
+                    className={`rounded-lg border px-3 py-2 text-left transition ${
+                      classMode === 'offline'
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-900 dark:border-indigo-500 dark:bg-indigo-950/40 dark:text-indigo-200'
+                        : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">Offline Campus Class</div>
+                    <div className="text-[10px] opacity-75">Smart Board + Campus Tracking</div>
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium">Class Title</label>
                 <input
@@ -973,37 +1063,74 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium">
-                  Schedule Date & Time (Leave empty to start immediately)
-                </label>
-                <input
-                  type="datetime-local"
-                  value={scheduleInput}
-                  onChange={(e) => setScheduleInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium">Google Meet Link (Optional)</label>
-                <div className="mt-1 flex gap-2">
-                  <input
-                    type="url"
-                    value={meetUri}
-                    onChange={(e) => setMeetUri(e.target.value)}
-                    placeholder="https://meet.google.com/..."
-                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleGenerateGoogleMeet}
-                    disabled={creatingMeet}
-                    className="shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700"
-                  >
-                    {creatingMeet ? 'Creating...' : 'Create Meet'}
-                  </button>
+
+              {classMode === 'offline' ? (
+                <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 dark:border-indigo-900/60 dark:bg-indigo-950/20">
+                  <div>
+                    <label className="block text-xs font-medium text-indigo-900 dark:text-indigo-200">
+                      Physical Room / Hall No. *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={roomLocation}
+                      onChange={(e) => setRoomLocation(e.target.value)}
+                      placeholder="e.g. Room 204 · Smart Board Hall"
+                      className="mt-1 w-full rounded-lg border border-indigo-300 bg-white px-3 py-2 text-sm dark:border-indigo-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-indigo-900 dark:text-indigo-200">
+                      Batch / Class Timing (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={batchTiming}
+                      onChange={(e) => setBatchTiming(e.target.value)}
+                      placeholder="e.g. Mon–Sat 9:30 AM – 10:30 AM"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <p className="text-[11px] text-indigo-800 dark:text-indigo-300">
+                    The Smart Whiteboard opens in Offline Smart Board Mode so you can explain directly on a classroom Smart Board or projector without needing Google Meet.
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium">
+                      Schedule Date & Time (Leave empty to start immediately)
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={scheduleInput}
+                      onChange={(e) => setScheduleInput(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium">Google Meet Link (Optional)</label>
+                    <div className="mt-1 flex gap-2">
+                      <input
+                        type="url"
+                        value={meetUri}
+                        onChange={(e) => setMeetUri(e.target.value)}
+                        placeholder="https://meet.google.com/..."
+                        className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleGenerateGoogleMeet}
+                        disabled={creatingMeet}
+                        className="shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700"
+                      >
+                        {creatingMeet ? 'Creating...' : 'Create Meet'}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1014,9 +1141,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white dark:bg-blue-600"
+                  className={`rounded-lg px-4 py-2 text-sm font-medium text-white ${
+                    classMode === 'offline'
+                      ? 'bg-indigo-600 hover:bg-indigo-700'
+                      : 'bg-slate-900 dark:bg-blue-600'
+                  }`}
                 >
-                  {scheduleInput ? 'Schedule Class' : 'Launch Classroom'}
+                  {classMode === 'offline'
+                    ? 'Launch Smart Board Class'
+                    : scheduleInput
+                    ? 'Schedule Class'
+                    : 'Launch Classroom'}
                 </button>
               </div>
             </form>

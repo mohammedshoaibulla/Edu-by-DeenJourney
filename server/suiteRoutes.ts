@@ -690,7 +690,7 @@ suiteRouter.post(
   async (req: AuthedRequest, res) => {
     try {
       if (!isGeminiConfigured()) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const {
         imageBase64 = '',
@@ -1146,14 +1146,19 @@ suiteRouter.post('/certificates', requireRole('teacher', 'institute', 'founder')
 // =========================================================================
 // 5. VOICE-TO-WHITEBOARD AI STRUCTURER (Bullets | Formulas | Flowchart)
 // =========================================================================
+const voiceGuestLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 8, keyPrefix: 'voice_guest' });
+
 suiteRouter.post(
   '/voice-to-board',
   optionalAuth,
-  aiSuiteLimiter,
+  (req: AuthedRequest, res, next) => {
+    if (!req.authUser) return voiceGuestLimiter(req, res, next);
+    return aiSuiteLimiter(req, res, next);
+  },
   async (req: AuthedRequest, res) => {
     try {
       if (!isGeminiConfigured()) {
-        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+        return res.status(503).json({ error: 'AI service is currently unavailable.' });
       }
       const { transcript = '', mode = 'bullets', subject = '' } = req.body || {};
       const cleaned = String(transcript || '').trim();

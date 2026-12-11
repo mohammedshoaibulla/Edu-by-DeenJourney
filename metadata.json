@@ -1,6 +1,6 @@
 {
   "name": "Edu by DeenJourney",
   "description": "Edu by DeenJourney — Learn, Teach, Inspire, Grow. Collaborative online classroom studio with Google Meet, smart whiteboard and customizable blackboard, automatic shape correction, live chat, attendance tracking, cloud recording storage, and AI math solving and mistake checking.",
-  "requestFramePermissions": ["microphone"],
+  "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

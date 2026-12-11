@@ -37,7 +37,7 @@ function getFounderUid(): string | null {
 function sanitizeCardPhotoUrl(raw: unknown): string {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (s.startsWith('/api/uploads/') && !s.includes('..')) {
+  if ((s.startsWith('/api/uploads/') || s.startsWith('/assets/')) && !s.includes('..')) {
     return s.slice(0, 300);
   }
   return sanitizeHttpUrl(s).slice(0, 500);
@@ -90,7 +90,7 @@ function serializePlanBill(r: any) {
   };
 }
 
-function serializeInstitutionCertificate(r: any) {
+export function serializeInstitutionCertificate(r: any) {
   return {
     id: r.id,
     certNo: r.cert_no,
@@ -112,13 +112,91 @@ function serializeInstitutionCertificate(r: any) {
   };
 }
 
-function serializeIdCard(r: any) {
+export function evaluateOfficialIdCardStatus(r: any): {
+  isValid: boolean;
+  effectiveStatus: 'active' | 'revoked';
+  invalidationReason: string;
+} {
+  if (r.status !== 'active') {
+    return {
+      isValid: false,
+      effectiveStatus: 'revoked',
+      invalidationReason: r.invalidation_reason || 'ID Card revoked by Platform Admin',
+    };
+  }
+  const userRow: any = db
+    .prepare('SELECT status, institute_id, suspension_reason FROM users WHERE id = ?')
+    .get(r.user_id);
+  if (!userRow) {
+    return {
+      isValid: false,
+      effectiveStatus: 'revoked',
+      invalidationReason: 'Associated user account no longer exists',
+    };
+  }
+  if (userRow.status !== 'active') {
+    return {
+      isValid: false,
+      effectiveStatus: 'revoked',
+      invalidationReason:
+        userRow.suspension_reason ||
+        (userRow.status === 'pending'
+          ? 'Account pending approval'
+          : 'Account deactivated or suspended'),
+    };
+  }
+  if (r.card_role === 'institute' && r.institute_id) {
+    const instRow: any = db
+      .prepare(
+        "SELECT status, COALESCE(is_suspended, 0) AS is_suspended, COALESCE(suspension_reason, '') AS suspension_reason FROM institutes WHERE id = ?"
+      )
+      .get(r.institute_id);
+    if (!instRow || instRow.status !== 'approved' || Number(instRow.is_suspended) === 1) {
+      return {
+        isValid: false,
+        effectiveStatus: 'revoked',
+        invalidationReason:
+          instRow?.suspension_reason || 'Institution account is suspended or not approved',
+      };
+    }
+  }
+  if (r.institute_id && userRow.institute_id !== r.institute_id) {
+    return {
+      isValid: false,
+      effectiveStatus: 'revoked',
+      invalidationReason:
+        r.card_role === 'student'
+          ? 'Removed as student from affiliated institution'
+          : r.card_role === 'institute'
+          ? 'No longer registered as Institution Admin'
+          : 'Removed as teacher from affiliated institution',
+    };
+  }
+  if (r.valid_until) {
+    const exp = new Date(`${String(r.valid_until).slice(0, 10)}T23:59:59Z`).getTime();
+    if (!Number.isNaN(exp) && Date.now() > exp) {
+      return {
+        isValid: false,
+        effectiveStatus: 'revoked',
+        invalidationReason: `ID Card expired on ${r.valid_until}`,
+      };
+    }
+  }
+  return {
+    isValid: true,
+    effectiveStatus: 'active',
+    invalidationReason: '',
+  };
+}
+
+export function serializeIdCard(r: any) {
+  const evalResult = evaluateOfficialIdCardStatus(r);
   return {
     id: r.id,
     cardNo: r.card_no,
     verificationCode: r.verification_code,
     userId: r.user_id,
-    cardRole: r.card_role as 'student' | 'teacher',
+    cardRole: r.card_role as 'student' | 'teacher' | 'institute',
     holderName: r.holder_name,
     holderEmail: r.holder_email || '',
     photoUrl: r.photo_url || '',
@@ -130,10 +208,194 @@ function serializeIdCard(r: any) {
     bloodGroup: r.blood_group || '',
     validFrom: r.valid_from || '',
     validUntil: r.valid_until || '',
-    status: r.status as 'active' | 'revoked',
+    status: evalResult.effectiveStatus,
+    isValid: evalResult.isValid,
+    invalidationReason: evalResult.invalidationReason,
+    invalidatedAt: r.invalidated_at ? Number(r.invalidated_at) : null,
     issuedByUid: r.issued_by_uid,
     issuedByName: r.issued_by_name,
     issuedAt: Number(r.issued_at),
+  };
+}
+
+function formatPlanLabel(plan: string | null | undefined): string {
+  const lower = String(plan || 'free').trim().toLowerCase();
+  if (lower === 'enterprise') return 'Enterprise Campus Plan';
+  if (lower === 'academy') return 'Academy Partner Plan';
+  if (lower === 'free') return 'Starter Partner Plan';
+  return String(plan || 'Partner Institution Plan').trim().slice(0, 100);
+}
+
+/**
+ * Idempotently guarantees that an approved Institution has both:
+ *  1. An Official Institution Registration & Partner Certificate (institution_certificates)
+ *  2. An Official Institution Admin / Principal Photo ID Card (official_id_cards, card_role = 'institute')
+ * Triggered automatically on Founder approval, Institute login, and Institute dashboard load.
+ */
+export function ensureInstituteWelcomeCredentials(
+  instituteId: string | null | undefined,
+  actorOverride?: { uid: string; name: string }
+): {
+  certificate: ReturnType<typeof serializeInstitutionCertificate> | null;
+  idCard: ReturnType<typeof serializeIdCard> | null;
+  createdCertificate: boolean;
+  createdIdCard: boolean;
+} {
+  if (!instituteId) {
+    return { certificate: null, idCard: null, createdCertificate: false, createdIdCard: false };
+  }
+
+  const inst: any = db
+    .prepare(
+      `SELECT id, name, admin_user_id, admin_name, admin_email, phone, address, plan, status,
+              COALESCE(is_suspended, 0) AS is_suspended
+       FROM institutes WHERE id = ?`
+    )
+    .get(String(instituteId));
+
+  if (!inst || inst.status !== 'approved' || Number(inst.is_suspended) === 1) {
+    return { certificate: null, idCard: null, createdCertificate: false, createdIdCard: false };
+  }
+
+  const adminUser: any = inst.admin_user_id
+    ? db
+        .prepare('SELECT id, name, email, status, institute_id FROM users WHERE id = ?')
+        .get(inst.admin_user_id)
+    : null;
+
+  if (!adminUser || adminUser.status !== 'active') {
+    return { certificate: null, idCard: null, createdCertificate: false, createdIdCard: false };
+  }
+
+  const founderRow: any = db
+    .prepare("SELECT id, name FROM users WHERE role = 'founder' LIMIT 1")
+    .get();
+  const issuerUid = actorOverride?.uid || founderRow?.id || 'system_founder';
+  const issuerName = actorOverride?.name || founderRow?.name || 'Mohammed Suhaib Ulla';
+
+  const now = Date.now();
+  const validFrom = new Date(now).toISOString().slice(0, 10);
+  const validUntil = new Date(now + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const planLabel = formatPlanLabel(inst.plan);
+
+  let certRow: any = db
+    .prepare(
+      "SELECT * FROM institution_certificates WHERE institute_id = ? AND status = 'active' ORDER BY issued_at DESC LIMIT 1"
+    )
+    .get(inst.id);
+  let createdCertificate = false;
+
+  if (!certRow) {
+    const certId = `cert_${crypto.randomBytes(6).toString('hex')}`;
+    const certNo = generateDocNumber('EDU-CERT');
+    const verificationCode = generateCode('VRF', 6);
+    const summaryText = `This certifies that ${inst.name} is an officially verified and approved Partner Institution on EDU by DeenJourney under the ${planLabel}, authorized to conduct digital classrooms, admissions, and academic certifications.`;
+
+    db.prepare(
+      `INSERT INTO institution_certificates (
+        id, cert_no, verification_code, institute_id, institute_name, principal_name,
+        institute_address, bill_id, certificate_title, plan_name, summary_text,
+        valid_from, valid_until, issued_by_uid, issued_by_name, status, issued_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
+    ).run(
+      certId,
+      certNo,
+      verificationCode,
+      inst.id,
+      inst.name,
+      String(inst.admin_name || adminUser.name || 'Institution Admin').trim().slice(0, 120),
+      String(inst.address || '').trim().slice(0, 240),
+      'Official Partner Institution Registration Certificate',
+      planLabel,
+      summaryText,
+      validFrom,
+      validUntil,
+      issuerUid,
+      issuerName,
+      now
+    );
+
+    certRow = db.prepare('SELECT * FROM institution_certificates WHERE id = ?').get(certId);
+    createdCertificate = true;
+  }
+
+  let cardRow: any = db
+    .prepare(
+      "SELECT * FROM official_id_cards WHERE user_id = ? AND card_role = 'institute' AND status = 'active' ORDER BY issued_at DESC LIMIT 1"
+    )
+    .get(adminUser.id);
+  let createdIdCard = false;
+
+  if (!cardRow) {
+    const cardId = `idc_${crypto.randomBytes(6).toString('hex')}`;
+    const cardNo = generateDocNumber('EDU-INS');
+    const verificationCode = generateCode('IDI', 6);
+
+    db.prepare(
+      `INSERT INTO official_id_cards (
+        id, card_no, verification_code, user_id, card_role, holder_name, holder_email,
+        photo_url, institute_id, institute_name, department_or_grade, designation_or_roll,
+        emergency_contact, blood_group, valid_from, valid_until, status,
+        issued_by_uid, issued_by_name, issued_at
+      ) VALUES (?, ?, ?, ?, 'institute', ?, ?, '', ?, ?, ?, ?, ?, '', ?, ?, 'active', ?, ?, ?)`
+    ).run(
+      cardId,
+      cardNo,
+      verificationCode,
+      adminUser.id,
+      String(inst.admin_name || adminUser.name).trim().slice(0, 120),
+      String(inst.admin_email || adminUser.email || '').trim().slice(0, 140),
+      inst.id,
+      inst.name,
+      `${planLabel} · Official Campus`,
+      'Institution Admin / Principal',
+      String(inst.phone || '').trim().slice(0, 60),
+      validFrom,
+      validUntil,
+      issuerUid,
+      issuerName,
+      now
+    );
+
+    cardRow = db.prepare('SELECT * FROM official_id_cards WHERE id = ?').get(cardId);
+    createdIdCard = true;
+  }
+
+  if (createdCertificate || createdIdCard) {
+    const parts: string[] = [];
+    if (createdCertificate && certRow) parts.push(`Official Institution Certificate (${certRow.cert_no})`);
+    if (createdIdCard && cardRow) parts.push(`Official Institute ID Card (${cardRow.card_no})`);
+
+    createNotification(
+      adminUser.id,
+      'Official Institution Certificate & ID Card Issued',
+      `Welcome to EDU by DeenJourney! Your ${parts.join(' and ')} ${
+        parts.length > 1 ? 'have' : 'has'
+      } been automatically generated and verified. View or print them anytime from your Overview or Plan Bills, Cert & IDs tab.`,
+      'announcement'
+    );
+
+    writeAuditLog(
+      issuerUid,
+      'founder',
+      'institute_welcome_credentials_auto_issued',
+      'institute',
+      inst.id,
+      JSON.stringify({
+        instituteId: inst.id,
+        createdCertificate,
+        certNo: certRow?.cert_no || null,
+        createdIdCard,
+        cardNo: cardRow?.card_no || null,
+      })
+    );
+  }
+
+  return {
+    certificate: certRow ? serializeInstitutionCertificate(certRow) : null,
+    idCard: cardRow ? serializeIdCard(cardRow) : null,
+    createdCertificate,
+    createdIdCard,
   };
 }
 
@@ -644,6 +906,9 @@ billingCredentialsRouter.get(
   requireRole('founder', 'institute'),
   (req: AuthedRequest, res) => {
     const u = req.authUser!;
+    if (u.role === 'institute' && u.instituteId) {
+      ensureInstituteWelcomeCredentials(u.instituteId);
+    }
     const rows: any[] =
       u.role === 'founder'
         ? db.prepare('SELECT * FROM institution_certificates ORDER BY issued_at DESC LIMIT 250').all()
@@ -796,28 +1061,36 @@ billingCredentialsRouter.get(
   (req: AuthedRequest, res) => {
     const u = req.authUser!;
     const filterRole = String(req.query.cardRole || '').trim();
+    const validFilterRole =
+      filterRole === 'student' || filterRole === 'teacher' || filterRole === 'institute'
+        ? filterRole
+        : '';
     let rows: any[] = [];
 
     if (u.role === 'founder') {
-      rows =
-        filterRole === 'student' || filterRole === 'teacher'
-          ? db
-              .prepare('SELECT * FROM official_id_cards WHERE card_role = ? ORDER BY issued_at DESC LIMIT 300')
-              .all(filterRole)
-          : db.prepare('SELECT * FROM official_id_cards ORDER BY issued_at DESC LIMIT 300').all();
+      rows = validFilterRole
+        ? db
+            .prepare('SELECT * FROM official_id_cards WHERE card_role = ? ORDER BY issued_at DESC LIMIT 300')
+            .all(validFilterRole)
+        : db.prepare('SELECT * FROM official_id_cards ORDER BY issued_at DESC LIMIT 300').all();
     } else if (u.role === 'institute') {
-      // Institutions can view (read-only) ID cards issued by Admin for their own members
+      // Auto-ensure the logged-in institution has its Official Institute Admin ID Card & Certificate
       if (u.instituteId) {
-        rows =
-          filterRole === 'student' || filterRole === 'teacher'
-            ? db
-                .prepare(
-                  'SELECT * FROM official_id_cards WHERE institute_id = ? AND card_role = ? ORDER BY issued_at DESC LIMIT 300'
-                )
-                .all(u.instituteId, filterRole)
-            : db
-                .prepare('SELECT * FROM official_id_cards WHERE institute_id = ? ORDER BY issued_at DESC LIMIT 300')
-                .all(u.instituteId);
+        ensureInstituteWelcomeCredentials(u.instituteId);
+        rows = validFilterRole
+          ? db
+              .prepare(
+                'SELECT * FROM official_id_cards WHERE institute_id = ? AND card_role = ? ORDER BY issued_at DESC LIMIT 300'
+              )
+              .all(u.instituteId, validFilterRole)
+          : db
+              .prepare(
+                `SELECT * FROM official_id_cards
+                 WHERE institute_id = ?
+                 ORDER BY CASE WHEN card_role = 'institute' THEN 0 ELSE 1 END, issued_at DESC
+                 LIMIT 300`
+              )
+              .all(u.instituteId);
       }
     } else if (u.role === 'teacher') {
       // Teachers strictly see ONLY their own Teacher ID card(s)
@@ -840,7 +1113,7 @@ billingCredentialsRouter.get(
   }
 );
 
-// STRICTLY Founder/Admin ONLY: Issue Official Student or Teacher ID Card
+// STRICTLY Founder/Admin ONLY: Issue Official Institute, Teacher, or Student ID Card
 billingCredentialsRouter.post(
   '/id-cards',
   requireRole('founder'),
@@ -858,7 +1131,7 @@ billingCredentialsRouter.post(
     } = req.body || {};
 
     if (!userId) {
-      return res.status(400).json({ error: 'Please select a teacher or student account.' });
+      return res.status(400).json({ error: 'Please select an institute, teacher, or student account.' });
     }
 
     const target: any = db
@@ -873,22 +1146,42 @@ billingCredentialsRouter.post(
     if (!target) {
       return res.status(404).json({ error: 'Selected user account not found.' });
     }
-    if (target.role !== 'student' && target.role !== 'teacher') {
+    if (target.role !== 'student' && target.role !== 'teacher' && target.role !== 'institute') {
       return res.status(400).json({
-        error: 'Official App ID Cards can only be issued to Student or Teacher accounts.',
+        error: 'Official App ID Cards can only be issued to Institution, Teacher, or Student accounts.',
       });
     }
 
-    const cardRole: 'student' | 'teacher' = target.role;
+    const cardRole: 'student' | 'teacher' | 'institute' = target.role;
     const now = Date.now();
     const id = `idc_${crypto.randomBytes(6).toString('hex')}`;
-    const cardNo = generateDocNumber(cardRole === 'teacher' ? 'EDU-TCH' : 'EDU-STU');
-    const verificationCode = generateCode(cardRole === 'teacher' ? 'IDT' : 'IDS', 6);
+    const cardNo = generateDocNumber(
+      cardRole === 'institute' ? 'EDU-INS' : cardRole === 'teacher' ? 'EDU-TCH' : 'EDU-STU'
+    );
+    const verificationCode = generateCode(
+      cardRole === 'institute' ? 'IDI' : cardRole === 'teacher' ? 'IDT' : 'IDS',
+      6
+    );
     const resolvedValidUntil =
       String(validUntil || '').trim() ||
       new Date(now + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
     const safePhoto = sanitizeCardPhotoUrl(photoUrl);
+
+    const roleLabel =
+      cardRole === 'institute' ? 'Institution' : cardRole === 'teacher' ? 'Teacher' : 'Student';
+    const defaultDept =
+      cardRole === 'institute'
+        ? target.institute_name
+        : cardRole === 'teacher'
+        ? 'Academic Faculty'
+        : 'Enrolled Student';
+    const defaultDesig =
+      cardRole === 'institute'
+        ? 'Institution Admin / Principal'
+        : cardRole === 'teacher'
+        ? 'Verified Educator'
+        : `ID-${cardNo.slice(-4)}`;
 
     db.prepare(
       `INSERT INTO official_id_cards (
@@ -908,8 +1201,8 @@ billingCredentialsRouter.post(
       safePhoto,
       target.institute_id || null,
       target.institute_name,
-      String(departmentOrGrade || (cardRole === 'teacher' ? 'Academic Faculty' : 'Enrolled Student')).trim().slice(0, 100),
-      String(designationOrRoll || (cardRole === 'teacher' ? 'Verified Educator' : `ID-${cardNo.slice(-4)}`)).trim().slice(0, 100),
+      String(departmentOrGrade || defaultDept).trim().slice(0, 100),
+      String(designationOrRoll || defaultDesig).trim().slice(0, 100),
       String(emergencyContact || '').trim().slice(0, 60),
       String(bloodGroup || '').trim().slice(0, 12),
       String(validFrom || '').slice(0, 20),
@@ -921,8 +1214,8 @@ billingCredentialsRouter.post(
 
     createNotification(
       target.id,
-      `Official ${cardRole === 'teacher' ? 'Teacher' : 'Student'} ID Card Issued`,
-      `Admin issued your official EDU by DeenJourney ${cardRole === 'teacher' ? 'Teacher' : 'Student'} ID Card (${cardNo}). View and print it from your dashboard.`,
+      `Official ${roleLabel} ID Card Issued`,
+      `Admin issued your official EDU by DeenJourney ${roleLabel} ID Card (${cardNo}). View and print it from your dashboard.`,
       'announcement'
     );
 
@@ -944,6 +1237,36 @@ billingCredentialsRouter.post(
   }
 );
 
+// Scoped Institute Admin portrait/logo upload for their OWN official Institute ID Card only
+billingCredentialsRouter.patch(
+  '/id-cards/:id/photo',
+  requireRole('institute', 'founder'),
+  (req: AuthedRequest, res) => {
+    const u = req.authUser!;
+    const id = String(req.params.id || '');
+    const row: any = db.prepare('SELECT * FROM official_id_cards WHERE id = ?').get(id);
+    if (!row) return res.status(404).json({ error: 'ID Card not found.' });
+
+    if (
+      u.role === 'institute' &&
+      (row.user_id !== u.uid || row.card_role !== 'institute' || row.institute_id !== u.instituteId)
+    ) {
+      return res.status(403).json({
+        error: 'You can only update the portrait photo on your own Official Institution ID Card.',
+      });
+    }
+
+    const safePhoto = sanitizeCardPhotoUrl(req.body?.photoUrl);
+    if (!safePhoto) {
+      return res.status(400).json({ error: 'Please provide a valid uploaded photo URL.' });
+    }
+
+    db.prepare('UPDATE official_id_cards SET photo_url = ? WHERE id = ?').run(safePhoto, id);
+    const updated: any = db.prepare('SELECT * FROM official_id_cards WHERE id = ?').get(id);
+    return res.json({ card: serializeIdCard(updated) });
+  }
+);
+
 billingCredentialsRouter.patch(
   '/id-cards/:id',
   requireRole('founder'),
@@ -952,16 +1275,30 @@ billingCredentialsRouter.patch(
     const row: any = db.prepare('SELECT * FROM official_id_cards WHERE id = ?').get(id);
     if (!row) return res.status(404).json({ error: 'ID Card not found.' });
 
-    const { status, departmentOrGrade, designationOrRoll, emergencyContact, bloodGroup, validUntil, photoUrl } =
-      req.body || {};
+    const {
+      status,
+      departmentOrGrade,
+      designationOrRoll,
+      emergencyContact,
+      bloodGroup,
+      validUntil,
+      photoUrl,
+      invalidationReason,
+    } = req.body || {};
 
     const nextStatus = status === 'revoked' ? 'revoked' : status === 'active' ? 'active' : row.status;
     const nextPhoto = photoUrl !== undefined ? sanitizeCardPhotoUrl(photoUrl) : row.photo_url;
+    const nextReason =
+      nextStatus === 'revoked'
+        ? String(invalidationReason || row.invalidation_reason || 'Revoked by Platform Admin').trim().slice(0, 240)
+        : '';
+    const nextInvalidatedAt = nextStatus === 'revoked' ? row.invalidated_at || Date.now() : null;
 
     db.prepare(
       `UPDATE official_id_cards SET
         status = ?, department_or_grade = ?, designation_or_roll = ?,
-        emergency_contact = ?, blood_group = ?, valid_until = ?, photo_url = ?
+        emergency_contact = ?, blood_group = ?, valid_until = ?, photo_url = ?,
+        invalidation_reason = ?, invalidated_at = ?
        WHERE id = ?`
     ).run(
       nextStatus,
@@ -971,6 +1308,8 @@ billingCredentialsRouter.patch(
       bloodGroup !== undefined ? String(bloodGroup).trim().slice(0, 12) : row.blood_group,
       validUntil !== undefined ? String(validUntil).slice(0, 20) : row.valid_until,
       nextPhoto,
+      nextReason,
+      nextInvalidatedAt,
       id
     );
 

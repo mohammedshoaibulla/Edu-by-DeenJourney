@@ -26,7 +26,7 @@ interface DeviceLayoutContextValue {
 const DeviceLayoutContext = createContext<DeviceLayoutContextValue | null>(null);
 
 function detectModeFromWidth(width: number): EffectiveDeviceMode {
-  if (width < 640) return 'phone';
+  if (width < 768) return 'phone';
   if (width < 1024) return 'tablet';
   return 'desktop';
 }

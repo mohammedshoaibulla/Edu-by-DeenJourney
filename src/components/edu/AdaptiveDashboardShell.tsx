@@ -6,6 +6,7 @@ import {
   Menu,
   Monitor,
   Moon,
+  Search,
   Settings,
   Smartphone,
   Sun,
@@ -16,6 +17,7 @@ import { useDeviceLayout, type DeviceModeSetting } from '../../lib/deviceLayout'
 import { useEscapeKey, useKeyboardShortcuts } from '../../lib/keyboardShortcuts';
 import { BrandLogo } from '../BrandLogo';
 import { DeviceModeQuickSwitcher } from './AppSettingsModal';
+import { ViewTransition } from './ViewTransition';
 
 export interface AdaptiveNavItem<T extends string = string> {
   id: T;
@@ -76,9 +78,15 @@ export function AdaptiveDashboardShell<T extends string>({
     setSettingsOpen,
   } = useDeviceLayout();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerSearch, setDrawerSearch] = useState('');
   const { setNavShortcuts } = useKeyboardShortcuts();
 
-  useEscapeKey(drawerOpen, () => setDrawerOpen(false));
+  const closeDrawer = () => {
+    setDrawerOpen(false);
+    setDrawerSearch('');
+  };
+
+  useEscapeKey(drawerOpen, closeDrawer);
 
   const onSelectTabRef = useRef(onSelectTab);
   onSelectTabRef.current = onSelectTab;
@@ -112,8 +120,13 @@ export function AdaptiveDashboardShell<T extends string>({
 
   const handleNavClick = (id: T) => {
     onSelectTab(id);
-    setDrawerOpen(false);
+    closeDrawer();
   };
+
+  const normalizedDrawerQuery = drawerSearch.trim().toLowerCase();
+  const filteredNavItems = normalizedDrawerQuery
+    ? navItems.filter((item) => item.label.toLowerCase().includes(normalizedDrawerQuery))
+    : navItems;
 
   // Optional quiet top switcher bar ONLY when previewing Phone/Tablet on a wider desktop monitor
   const simulatedTopStrip = isSimulatedFrame ? (
@@ -223,15 +236,19 @@ export function AdaptiveDashboardShell<T extends string>({
           {/* Main Scrollable Phone Workspace */}
           <main
             data-adaptive-content="true"
-            className="mx-auto w-full flex-1 p-3.5 pb-6"
+            className={`mx-auto w-full flex-1 p-3.5 ${isSimulatedFrame ? 'pb-6' : 'pb-24'}`}
           >
-            {children}
+            <ViewTransition transitionKey={`${effectiveMode}:${activeTab}`} variant="tab">
+              {children}
+            </ViewTransition>
           </main>
 
           {/* Thumb-Zone Bottom Tab Bar (5 evenly distributed destinations) */}
           <nav
             aria-label="Primary phone navigation"
-            className="sticky bottom-0 z-30 border-t border-slate-200 bg-white/95 px-1 py-1 backdrop-blur-md no-print dark:border-slate-800 dark:bg-slate-900/95"
+            className={`pb-safe z-30 border-t border-slate-200 bg-white/95 px-1 pt-1 backdrop-blur-md no-print dark:border-slate-800 dark:bg-slate-900/95 ${
+              isSimulatedFrame ? 'sticky bottom-0' : 'fixed bottom-0 left-0 right-0'
+            }`}
           >
             <div className="keep-grid-cols grid grid-cols-5 items-center">
               {phonePrimaryItems.map((item) => {
@@ -242,7 +259,7 @@ export function AdaptiveDashboardShell<T extends string>({
                     key={item.id}
                     type="button"
                     onClick={() => handleNavClick(item.id)}
-                    className={`relative flex min-h-[52px] flex-col items-center justify-center rounded-xl px-1 py-1 transition-colors ${
+                    className={`compact-btn relative flex min-h-[52px] flex-col items-center justify-center rounded-xl px-1 py-1 transition-colors ${
                       active
                         ? 'text-blue-600 dark:text-blue-400'
                         : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -252,6 +269,12 @@ export function AdaptiveDashboardShell<T extends string>({
                     <span className="mt-1 max-w-full truncate text-[10px] font-semibold tracking-tight">
                       {deriveShortLabel(item)}
                     </span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 h-1 w-4 rounded-full bg-blue-600 dark:bg-blue-400"
+                      />
+                    )}
                     {item.badgeCount !== undefined && item.badgeCount > 0 && (
                       <span className="absolute right-2 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 font-mono text-[9px] font-bold text-white tabular-nums">
                         {item.badgeCount > 9 ? '9+' : item.badgeCount}
@@ -264,7 +287,7 @@ export function AdaptiveDashboardShell<T extends string>({
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                className={`flex min-h-[52px] flex-col items-center justify-center rounded-xl px-1 py-1 transition-colors ${
+                className={`compact-btn flex min-h-[52px] flex-col items-center justify-center rounded-xl px-1 py-1 transition-colors ${
                   drawerOpen
                     ? 'text-blue-600 dark:text-blue-400'
                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -277,15 +300,19 @@ export function AdaptiveDashboardShell<T extends string>({
           </nav>
         </div>
 
-        {/* Slide-Up Bottom Sheet Menu (All Tools + Quick Device Switcher) */}
+        {/* Slide-Up Bottom Sheet Menu (Searchable 2-Column All Tools + Quick Device Switcher) */}
         {drawerOpen && (
           <div
             className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-[2px] no-print"
             onClick={(e) => {
-              if (e.target === e.currentTarget) setDrawerOpen(false);
+              if (e.target === e.currentTarget) closeDrawer();
             }}
           >
-            <div className="flex max-h-[86vh] w-full max-w-[430px] flex-col rounded-t-3xl border-t border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <ViewTransition
+              transitionKey="phone-bottom-sheet"
+              variant="sheet-up"
+              className="flex max-h-[88vh] w-full max-w-[430px] flex-col rounded-t-3xl border-t border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            >
               <div className="flex justify-center pt-3">
                 <div className="h-1.5 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />
               </div>
@@ -296,7 +323,7 @@ export function AdaptiveDashboardShell<T extends string>({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDrawerOpen(false)}
+                  onClick={closeDrawer}
                   aria-label="Close menu"
                   className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
@@ -304,8 +331,82 @@ export function AdaptiveDashboardShell<T extends string>({
                 </button>
               </div>
 
-              <div className="flex-1 space-y-4 overflow-y-auto p-4">
-                {/* Quick Device Switch Bar inside Phone Menu */}
+              <div className="pb-safe flex-1 space-y-4 overflow-y-auto p-4">
+                {/* Quick Search Filter for Tools */}
+                {navItems.length > 6 && (
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={drawerSearch}
+                      onChange={(e) => setDrawerSearch(e.target.value)}
+                      placeholder="Filter tools..."
+                      aria-label="Filter dashboard tools"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                    {drawerSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setDrawerSearch('')}
+                        aria-label="Clear filter"
+                        className="compact-btn absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* All Workspace Navigation Items (Scannable 2-Column Grid on Phone) */}
+                {filteredNavItems.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    No tools match &ldquo;{drawerSearch}&rdquo;.
+                  </div>
+                ) : (
+                  <div
+                    className={
+                      normalizedDrawerQuery
+                        ? 'space-y-1.5'
+                        : 'keep-grid-cols grid grid-cols-2 gap-2'
+                    }
+                  >
+                    {filteredNavItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleNavClick(item.id)}
+                          className={`relative flex min-h-[52px] items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition active:scale-[0.98] ${
+                            active
+                              ? 'border-slate-900 bg-slate-900 text-white dark:border-blue-600 dark:bg-blue-600'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span className="line-clamp-2 leading-tight">{item.label}</span>
+                          {item.badgeCount !== undefined && item.badgeCount > 0 && (
+                            <span
+                              className={`ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                              }`}
+                            >
+                              {item.badgeCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Quick Device Switch Bar (Compact, Below Tools) */}
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/50">
                   <p className="mb-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                     Switch View Mode
@@ -326,7 +427,7 @@ export function AdaptiveDashboardShell<T extends string>({
                           type="button"
                           onClick={() => {
                             setSelectedMode(m.id);
-                            setDrawerOpen(false);
+                            closeDrawer();
                           }}
                           className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-colors ${
                             active
@@ -340,36 +441,6 @@ export function AdaptiveDashboardShell<T extends string>({
                       );
                     })}
                   </div>
-                </div>
-
-                {/* All Workspace Navigation Items */}
-                <div className="space-y-1">
-                  {navItems.map((item) => {
-                    const Icon = item.icon;
-                    const active = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleNavClick(item.id)}
-                        className={`flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-colors ${
-                          active
-                            ? 'bg-slate-900 text-white dark:bg-blue-600'
-                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="flex items-center gap-3">
-                          <Icon className="h-4 w-4 shrink-0" />
-                          <span>{item.label}</span>
-                        </span>
-                        {item.badgeCount !== undefined && item.badgeCount > 0 && (
-                          <span className="rounded-md bg-blue-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-blue-700 tabular-nums dark:bg-blue-950 dark:text-blue-300">
-                            {item.badgeCount}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
                 </div>
 
                 {/* Utility Actions */}
@@ -423,7 +494,7 @@ export function AdaptiveDashboardShell<T extends string>({
                   </div>
                 )}
               </div>
-            </div>
+            </ViewTransition>
           </div>
         )}
       </div>
@@ -555,7 +626,9 @@ export function AdaptiveDashboardShell<T extends string>({
             </header>
 
             <main data-adaptive-content="true" className="mx-auto w-full max-w-5xl flex-1 p-4 sm:p-5">
-              {children}
+              <ViewTransition transitionKey={`${effectiveMode}:${activeTab}`} variant="tab">
+                {children}
+              </ViewTransition>
             </main>
           </div>
         </div>
@@ -568,7 +641,11 @@ export function AdaptiveDashboardShell<T extends string>({
               if (e.target === e.currentTarget) setDrawerOpen(false);
             }}
           >
-            <div className="flex h-full w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <ViewTransition
+              transitionKey="tablet-side-drawer"
+              variant="drawer-left"
+              className="flex h-full w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            >
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
                 <div className="min-w-0">
                   {brandHeader || <BrandLogo size="sm" subtitle={portalSubtitle} stacked />}
@@ -615,7 +692,7 @@ export function AdaptiveDashboardShell<T extends string>({
                   {sidebarFooter}
                 </div>
               )}
-            </div>
+            </ViewTransition>
           </div>
         )}
       </div>
@@ -724,7 +801,9 @@ export function AdaptiveDashboardShell<T extends string>({
         </header>
 
         <main data-adaptive-content="true" className="mx-auto w-full max-w-6xl flex-1 p-4 sm:p-6">
-          {children}
+          <ViewTransition transitionKey={`${effectiveMode}:${activeTab}`} variant="tab">
+            {children}
+          </ViewTransition>
         </main>
       </div>
     </div>

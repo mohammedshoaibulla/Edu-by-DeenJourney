@@ -2,21 +2,41 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
+  BadgeCheck,
   Briefcase,
   Building2,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  Eye,
+  EyeOff,
   FileCheck2,
+  FileText,
   GraduationCap,
+  IdCard,
+  Lock,
+  Printer,
   RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { useEscapeKey } from '../../lib/keyboardShortcuts';
 import { StatusBadge } from './StatusBadge';
+import {
+  InstitutionCertificateDocument,
+  InstitutionRegistrationLetterDocument,
+  OfficialIdCardDocument,
+  type InstitutionCertificate,
+  type InstitutionRegistrationLetter,
+  type OfficialIdCard,
+} from './OfficialDocumentsTemplates';
 import type { PublicApprovalTrackingResult, UserRole } from '../../types';
 
 interface ApprovalTrackerSectionProps {
@@ -26,6 +46,11 @@ interface ApprovalTrackerSectionProps {
 }
 
 type StepStatus = 'waiting' | 'pending' | 'approved' | 'rejected' | 'not_required';
+
+type TrackerPreviewDoc =
+  | { kind: 'id_card'; data: OfficialIdCard }
+  | { kind: 'reg_letter'; data: InstitutionRegistrationLetter }
+  | { kind: 'founder_cert'; data: InstitutionCertificate };
 
 function formatRoleLabel(role: 'institute' | 'teacher' | 'student' | 'offer_letter'): string {
   if (role === 'offer_letter') return 'Teacher Offer Letter';
@@ -74,27 +99,40 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
   onOpenRolePortal,
 }) => {
   const [inputId, setInputId] = useState(initialTrackingId.toUpperCase());
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<PublicApprovalTrackingResult | null>(null);
   const [copiedId, setCopiedId] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<TrackerPreviewDoc | null>(null);
 
-  const performLookup = async (codeToLookup: string) => {
+  useEscapeKey(Boolean(previewDoc), () => setPreviewDoc(null));
+
+  const performLookup = async (codeToLookup: string, passToUse: string) => {
     const cleaned = codeToLookup.trim().toUpperCase();
     if (!cleaned) {
-      setError('Enter your Tracking ID or Offer Code (for example: TRK-TCHR-7K4M92 or OFR-2026-XXXXX).');
+      setError('Enter your Tracking ID or Offer Code (e.g. TRK-INST-XXXXXX, TRK-TCHR-XXXXXX, TRK-STUD-XXXXXX).');
+      return;
+    }
+    if (!passToUse) {
+      setError('Enter your registered account password to securely verify your identity.');
       return;
     }
     setLoading(true);
     setError('');
     try {
       const res = await apiFetch<{ tracking: PublicApprovalTrackingResult }>(
-        `/api/approvals/track?trackingId=${encodeURIComponent(cleaned)}`
+        '/api/approvals/track',
+        {
+          method: 'POST',
+          body: JSON.stringify({ trackingId: cleaned, password: passToUse }),
+        }
       );
       setResult(res.tracking);
     } catch (err: any) {
       setResult(null);
-      setError(err?.message || 'Could not find an approval request with that Tracking ID.');
+      setError(err?.message || 'Invalid Tracking ID or password. Please double-check and try again.');
     } finally {
       setLoading(false);
     }
@@ -102,21 +140,32 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
 
   useEffect(() => {
     if (initialTrackingId.trim()) {
-      const normalized = initialTrackingId.trim().toUpperCase();
-      setInputId(normalized);
-      performLookup(normalized);
+      setInputId(initialTrackingId.trim().toUpperCase());
     }
   }, [initialTrackingId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    performLookup(inputId);
+    performLookup(inputId, password);
   };
 
   const handleCopyId = (code: string) => {
     navigator.clipboard?.writeText(code).catch(() => {});
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 1800);
+  };
+
+  const handlePrintPreview = () => {
+    document.body.classList.add('printing-official-document');
+    const cleanup = () => {
+      document.body.classList.remove('printing-official-document');
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    setTimeout(() => {
+      window.print();
+      setTimeout(cleanup, 1200);
+    }, 80);
   };
 
   const getSteps = (
@@ -215,42 +264,71 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
 
   return (
     <section className={compact ? 'space-y-5' : 'mx-auto max-w-4xl space-y-6'}>
-      {/* Header & Search Form */}
+      {/* Header & Password-Protected Search Form */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-        <div className="max-w-2xl">
-          <h2
-            className={
-              compact
-                ? 'font-display text-lg font-bold text-slate-900 dark:text-white'
-                : 'font-display text-2xl font-bold text-slate-900 dark:text-white'
-            }
-          >
-            Approval Status Tracker
-          </h2>
-          <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            Track live multi-stage verification for Institution, Teacher, and Student registrations
-            or Teacher Hiring Offer Letters using your unique Tracking ID or Offer Code.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
+              <Lock className="h-3.5 w-3.5" />
+              Password-Protected Tracking &amp; Official Documents
+            </div>
+            <h2
+              className={`mt-1 font-display font-bold text-slate-900 dark:text-white ${
+                compact ? 'text-lg' : 'text-2xl'
+              }`}
+            >
+              Approval, ID Card &amp; Certificate Tracker
+            </h2>
+            <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+              Enter both your <strong>Tracking ID</strong> and your <strong>Account Password</strong> to
+              securely view your approval status (Approved / Pending / Rejected with reason), live Photo
+              ID Card status, Institution Registration Letter, and Founder Certificate.
+            </p>
+          </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 flex flex-col gap-2.5 sm:flex-row">
-          <div className="relative flex-1">
+        <form onSubmit={handleSubmit} className="mt-5 grid gap-2.5 sm:grid-cols-12">
+          <div className="relative sm:col-span-5">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
+              required
               value={inputId}
               onChange={(e) => setInputId(e.target.value.toUpperCase())}
-              placeholder="Enter Tracking ID or Offer Code (e.g. TRK-TCHR-7K4M92 or OFR-2026-LK373)"
+              placeholder="Tracking ID (e.g. TRK-INST-XXXXXX)"
               aria-label="Approval Tracking ID or Offer Code"
               className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3.5 font-mono text-sm uppercase tracking-wider text-slate-900 placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
           </div>
+
+          <div className="relative sm:col-span-4">
+            <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Account Password"
+              aria-label="Registered Account Password"
+              className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-blue-600 dark:hover:bg-blue-700"
+            className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 sm:col-span-3 dark:bg-blue-600 dark:hover:bg-blue-700"
           >
-            {loading ? 'Checking...' : 'Track Status'}
+            <ShieldCheck className="h-4 w-4" />
+            {loading ? 'Verifying...' : 'Unlock & Track'}
           </button>
         </form>
 
@@ -268,9 +346,9 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
         )}
       </div>
 
-      {/* Live Result Card */}
+      {/* Live Verified Result Card */}
       {result && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           {/* Applicant & Tracking Summary Header */}
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
             <div>
@@ -361,45 +439,24 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
                     ? result.accountActive
                       ? 'Offer Accepted'
                       : result.currentStage === 'rejected'
-                      ? 'Closed'
+                      ? 'Rejected / Closed'
                       : result.currentStage === 'teacher'
                       ? 'Sent to Teacher'
                       : 'Pending Admin'
                     : result.accountActive
                     ? 'Approved'
                     : result.currentStage === 'rejected'
-                    ? 'Suspended'
-                    : 'Pending'
+                    ? 'Rejected'
+                    : result.currentStage === 'approved'
+                    ? 'Suspended / Deactivated'
+                    : 'Pending Review'
                 }
                 tooltip={result.statusSummary}
-                responsibleParty={
-                  result.role === 'offer_letter'
-                    ? result.accountActive
-                      ? `Institution Admin (${result.requestedInstituteName})`
-                      : result.currentStage === 'teacher'
-                      ? `Teacher (${result.applicantName})`
-                      : result.currentStage === 'founder'
-                      ? 'Founder / Platform Admin'
-                      : `Institution Admin (${result.requestedInstituteName})`
-                    : result.accountActive
-                    ? 'None (Workflow Complete)'
-                    : result.currentStage === 'rejected'
-                    ? 'Founder / Institution Admin'
-                    : result.role !== 'institute' &&
-                      result.requestedInstituteStatus &&
-                      result.requestedInstituteStatus !== 'approved'
-                    ? `Founder / Platform Admin (Approve ${result.requestedInstituteName} First)`
-                    : result.currentStage === 'teacher'
-                    ? 'Assigned Teacher (Stage 1)'
-                    : result.currentStage === 'institute'
-                    ? `Institution Admin (${result.requestedInstituteName || 'Campus'})`
-                    : 'Founder / Platform Admin'
-                }
               />
 
               <button
                 type="button"
-                onClick={() => performLookup(result.trackingId)}
+                onClick={() => performLookup(result.trackingId, password)}
                 disabled={loading}
                 title="Refresh live status"
                 className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
@@ -409,21 +466,208 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
             </div>
           </div>
 
-          {/* Live Status Summary Message */}
-          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
-            {result.statusSummary}
-            {result.rejectionReason && (
-              <p className="mt-1.5 font-medium text-red-700 dark:text-red-300">
-                Reviewer note: {result.rejectionReason}
-              </p>
-            )}
+          {/* Explicit Approval / Rejection Banner */}
+          <div
+            className={`rounded-xl border p-4 text-xs leading-relaxed ${
+              result.accountActive
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200'
+                : result.currentStage === 'rejected' || Boolean(result.rejectionReason)
+                ? 'border-red-200 bg-red-50/70 text-red-950 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200'
+                : 'border-amber-200 bg-amber-50/70 text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              {result.accountActive ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : result.currentStage === 'rejected' || Boolean(result.rejectionReason) ? (
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              ) : (
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              )}
+              <div className="space-y-1">
+                <p className="font-bold uppercase tracking-wider">
+                  {result.accountActive
+                    ? 'Status: Approved & Active'
+                    : result.currentStage === 'rejected'
+                    ? 'Status: Rejected'
+                    : result.currentStage === 'approved'
+                    ? 'Status: Account Inactive / Suspended'
+                    : 'Status: Pending Verification'}
+                </p>
+                <p>{result.statusSummary}</p>
+                {result.rejectionReason && (
+                  <div className="mt-2 rounded-lg border border-red-300 bg-white/90 px-3 py-2 text-red-800 dark:border-red-800 dark:bg-slate-900 dark:text-red-300">
+                    <span className="font-bold">Reason: </span>
+                    {result.rejectionReason}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
 
-          {/* Institution Dependency Notice (if teacher/student's institution is not yet approved) */}
+          {/* OFFICIAL PHOTO ID CARD STATUS (For Students & Teachers) */}
+          {result.officialIdCard && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 dark:border-slate-800 dark:bg-slate-950/40">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <IdCard className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+                  <div>
+                    <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Official Photo ID Card Status
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Live validity synchronized with institution membership &amp; account status.
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`font-mono text-xs font-extrabold uppercase tracking-wider ${
+                    result.officialIdCard.status === 'valid'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : result.officialIdCard.status === 'invalid'
+                      ? 'text-red-700 dark:text-red-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {result.officialIdCard.status === 'valid'
+                    ? 'VALID & ACTIVE'
+                    : result.officialIdCard.status === 'invalid'
+                    ? 'INVALID / REVOKED'
+                    : 'NOT YET ISSUED'}
+                </span>
+              </div>
+
+              {result.officialIdCard.status === 'invalid' && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <div>
+                    <p className="font-semibold">ID Card Marked Invalid</p>
+                    <p className="mt-0.5">
+                      {result.officialIdCard.invalidationReason ||
+                        'Your account was removed or deactivated, so this ID card is no longer valid.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {result.officialIdCard.status === 'not_issued' && (
+                <p className="mt-3 text-xs text-slate-600 dark:text-slate-400">
+                  {result.officialIdCard.invalidationReason}
+                </p>
+              )}
+
+              {result.officialIdCard.card && (
+                <div className="mt-5 flex flex-col items-center gap-3">
+                  <OfficialIdCardDocument card={result.officialIdCard.card} />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewDoc({ kind: 'id_card', data: result.officialIdCard!.card })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print / Save Photo ID Card
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* INSTITUTION REGISTRATION LETTER & FOUNDER CERTIFICATE (For Institutions) */}
+          {result.role === 'institute' && (
+            <div className="grid gap-4 md:grid-cols-2">
+              {result.institutionRegistrationLetter && (
+                <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-5 dark:border-slate-800 dark:bg-slate-950/40">
+                  <div>
+                    <div className="flex items-center gap-2 text-blue-700 dark:text-blue-400">
+                      <FileText className="h-4 w-4" />
+                      <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                        Institution Registration Letter
+                      </h4>
+                    </div>
+                    <p className="mt-1 font-mono text-[11px] text-slate-500">
+                      Ref: {result.institutionRegistrationLetter.letterNo} · Status:{' '}
+                      <span className="font-bold uppercase text-slate-800 dark:text-slate-200">
+                        {result.institutionRegistrationLetter.status}
+                      </span>
+                    </p>
+                    <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                      Official registration record for{' '}
+                      <strong>{result.institutionRegistrationLetter.instituteName}</strong> showing
+                      submission date, campus details, and live approval or rejection status.
+                    </p>
+                  </div>
+                  <div className="mt-4">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewDoc({
+                          kind: 'reg_letter',
+                          data: result.institutionRegistrationLetter!,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                    >
+                      <Printer className="h-3.5 w-3.5" /> View &amp; Print Registration Letter
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col justify-between rounded-xl border border-amber-200 bg-amber-50/40 p-5 dark:border-amber-900/50 dark:bg-amber-950/20">
+                <div>
+                  <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+                    <Award className="h-4 w-4" />
+                    <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Official Founder Certificate
+                    </h4>
+                  </div>
+                  {result.founderCertificate ? (
+                    <>
+                      <p className="mt-1 font-mono text-[11px] text-amber-800 dark:text-amber-300">
+                        {result.founderCertificate.certNo} · Verify:{' '}
+                        {result.founderCertificate.verificationCode}
+                      </p>
+                      <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                        Branded EDU by DeenJourney Partner Institution Certificate issued by{' '}
+                        <strong>{result.founderCertificate.issuedByName}</strong> for{' '}
+                        <strong>{result.founderCertificate.planName}</strong>.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                      {result.currentStage === 'rejected'
+                        ? 'Not issued because the institution registration was rejected.'
+                        : 'Your Official Founder Certificate (with EDU by DeenJourney logo) will appear here once issued by the Platform Founder / Admin.'}
+                    </p>
+                  )}
+                </div>
+                {result.founderCertificate && (
+                  <div className="mt-4">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewDoc({
+                          kind: 'founder_cert',
+                          data: result.founderCertificate,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                    >
+                      <Printer className="h-3.5 w-3.5" /> View &amp; Print Founder Certificate
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Institution Dependency Notice */}
           {result.role !== 'institute' &&
             result.requestedInstituteStatus &&
             result.requestedInstituteStatus !== 'approved' && (
-              <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <p>
                   Your linked institution (<strong>{result.requestedInstituteName}</strong>) is
@@ -434,7 +678,7 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
             )}
 
           {/* Multi-Stage Stepper */}
-          <div className="mt-5 space-y-2.5">
+          <div className="space-y-2.5">
             <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
               Approval Stages
             </h4>
@@ -514,7 +758,7 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
           </div>
 
           {/* Document Verification & Activity Footer */}
-          <div className="mt-5 grid gap-5 border-t border-slate-200 pt-5 sm:grid-cols-2 dark:border-slate-800">
+          <div className="grid gap-5 border-t border-slate-200 pt-5 sm:grid-cols-2 dark:border-slate-800">
             <div>
               <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 {result.role === 'offer_letter'
@@ -548,9 +792,6 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
                         {formatMoney(result.offerDetails.monthlySalary, result.offerDetails.currency)}
                       </strong>{' '}
                       paid by {result.requestedInstituteName}
-                      {result.offerDetails.paymentsCount > 0
-                        ? ` (${result.offerDetails.paymentsCount} payment${result.offerDetails.paymentsCount === 1 ? '' : 's'} recorded)`
-                        : ''}
                     </span>
                   </li>
                 </ul>
@@ -617,91 +858,134 @@ export const ApprovalTrackerSection: React.FC<ApprovalTrackerSectionProps> = ({
             )}
           </div>
 
-          {onOpenRolePortal &&
-            (result.accountActive || result.role === 'offer_letter') && (
-              <div className="mt-5 flex justify-end border-t border-slate-200 pt-4 dark:border-slate-800">
-                {result.role === 'offer_letter' ? (
+          {onOpenRolePortal && (result.accountActive || result.role === 'offer_letter') && (
+            <div className="flex justify-end border-t border-slate-200 pt-4 dark:border-slate-800">
+              {result.role === 'offer_letter' ? (
+                result.currentStage === 'founder' ? (
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Pending administrative review before release to the Teacher Portal.
+                  </p>
+                ) : (
                   <button
                     type="button"
-                    onClick={() =>
-                      onOpenRolePortal(
-                        result.currentStage === 'founder' ? 'founder' : 'teacher'
-                      )
-                    }
+                    onClick={() => onOpenRolePortal('teacher')}
                     className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700"
                   >
                     <span>
-                      {result.currentStage === 'founder'
-                        ? 'Open Founder Portal to Approve Offer'
-                        : result.currentStage === 'teacher'
+                      {result.currentStage === 'teacher'
                         ? 'Open Teacher Portal to View & Accept Offer Letter'
                         : 'Open Teacher Portal'}
                     </span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenRolePortal(result.role === 'offer_letter' ? 'teacher' : result.role)
-                    }
-                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
-                  >
-                    <span>Proceed to {formatRoleLabel(result.role)} Sign In</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenRolePortal(result.role as UserRole)}
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  <span>Proceed to {formatRoleLabel(result.role)} Sign In</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {/* How Multi-Stage Tracking Works Guide (Shown before a search result is displayed) */}
+      {/* How Password-Protected Tracking Works Guide */}
       {!result && !compact && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <Building2 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
-              Institutions · 1 Stage
+              Institutions · Letter &amp; Cert
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Register with your Institution ID Card and receive a{' '}
-              <span className="font-mono text-slate-800 dark:text-slate-200">TRK-INST</span> code.
-              Track Founder verification until your campus workspace activates.
+              Enter <span className="font-mono text-slate-800 dark:text-slate-200">TRK-INST</span> +
+              password to view your Registration Letter, approval or rejection reason, and Founder
+              Certificate.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <Users className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
-              Teachers · 2 Stages
+              Teachers · Photo ID Status
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Receive a{' '}
-              <span className="font-mono text-slate-800 dark:text-slate-200">TRK-TCHR</span> code.
-              Follow Stage 1 Institution approval and Stage 2 Founder final activation.
+              Enter <span className="font-mono text-slate-800 dark:text-slate-200">TRK-TCHR</span> +
+              password to track approval stages and live Official Teacher Photo ID Card validity.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <GraduationCap className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
-              Students · 3 Stages
+              Students · Photo ID Status
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Receive a{' '}
-              <span className="font-mono text-slate-800 dark:text-slate-200">TRK-STUD</span> code.
-              Track Stage 1 Teacher letter, Stage 2 Institution review, and Stage 3 Founder ID check.
+              Enter <span className="font-mono text-slate-800 dark:text-slate-200">TRK-STUD</span> +
+              password to check approval status, rejection notes, and valid/invalid Student Photo ID
+              status.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <Briefcase className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
-              Offer Letters · 3 Stages
+              Offer Letters · Verified
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Enter an{' '}
-              <span className="font-mono text-slate-800 dark:text-slate-200">OFR-YYYY</span> code.
-              Track Institution offer issue, Founder Admin approval, and Teacher acceptance.
+              Enter <span className="font-mono text-slate-800 dark:text-slate-200">OFR-YYYY</span> +
+              teacher or institute password to verify live offer approval progress.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Preview Modal for ID Card, Institution Registration Letter, or Founder Certificate */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-6">
+          <div className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="no-print flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center gap-2">
+                <BadgeCheck className="h-4 w-4 text-blue-600" />
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  {previewDoc.kind === 'id_card'
+                    ? `Official Photo ID Card · ${previewDoc.data.cardNo}`
+                    : previewDoc.kind === 'reg_letter'
+                    ? `Institution Registration Letter · ${previewDoc.data.letterNo}`
+                    : `Official Founder Certificate · ${previewDoc.data.certNo}`}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePrintPreview}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print / Save PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <div id="official-credential-print-sheet">
+                {previewDoc.kind === 'id_card' && <OfficialIdCardDocument card={previewDoc.data} />}
+                {previewDoc.kind === 'reg_letter' && (
+                  <InstitutionRegistrationLetterDocument letter={previewDoc.data} />
+                )}
+                {previewDoc.kind === 'founder_cert' && (
+                  <InstitutionCertificateDocument cert={previewDoc.data} />
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

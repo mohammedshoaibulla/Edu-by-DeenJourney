@@ -28,7 +28,8 @@ import { BrandLogo } from './BrandLogo';
 import { AccountApprovalLetterStudio } from './edu/AccountApprovalLetterStudio';
 import { ApprovalTrackerSection } from './edu/ApprovalTrackerSection';
 import { PrivacyPolicyModal } from './edu/PrivacyPolicyView';
-import type { AuthUser, LoginApprovalRequest, UserRole } from '../types';
+import { ViewTransition } from './edu/ViewTransition';
+import type { AuthUser, LoginApprovalRequest, TeachingMode, UserRole } from '../types';
 
 type PortalTab = 'founder' | 'institute' | 'teacher' | 'student';
 
@@ -226,8 +227,12 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
   const [password, setPassword] = useState('');
   const [parentKey, setParentKey] = useState('');
   const [instituteName, setInstituteName] = useState('');
+  const [teachingMode, setTeachingMode] = useState<TeachingMode>('both');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
+  const [campusRooms, setCampusRooms] = useState('');
+  const [campusTimings, setCampusTimings] = useState('');
+  const [smartBoardEnabled, setSmartBoardEnabled] = useState(true);
 
   // Multi-stage approval registration fields
   const [directoryInstitutes, setDirectoryInstitutes] = useState<DirectoryInstitute[]>([]);
@@ -423,6 +428,16 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
           return;
         }
 
+        if (portal === 'institute' && teachingMode !== 'online') {
+          if (!address.trim() || !phone.trim()) {
+            setError(
+              'Offline and Hybrid institutions must provide both a Physical Campus Address and Campus Contact Phone.'
+            );
+            setLoading(false);
+            return;
+          }
+        }
+
         const chosenInst = directoryInstitutes.find((i) => i.id === selectedInstituteId);
         const chosenTeacher = directoryTeachers.find((t) => t.id === selectedTeacherUid);
 
@@ -441,8 +456,12 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
             role: portal,
             acceptedPrivacyPolicy: true,
             instituteName: instituteName.trim(),
+            teachingMode: portal === 'institute' ? teachingMode : undefined,
             phone: phone.trim(),
             address: address.trim(),
+            campusRooms: portal === 'institute' ? campusRooms.trim() : '',
+            campusTimings: portal === 'institute' ? campusTimings.trim() : '',
+            smartBoardEnabled: portal === 'institute' ? smartBoardEnabled : true,
             requestedInstituteId: selectedInstituteId || null,
             requestedInstituteName: chosenInst?.name || customInstituteName.trim() || instituteName.trim(),
             requestedTeacherUid: selectedTeacherUid || null,
@@ -577,66 +596,74 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
     : directoryTeachers;
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-10 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-slate-50 px-3.5 py-4 text-slate-900 sm:px-4 sm:py-10 dark:bg-slate-950 dark:text-slate-100">
       <div className="mx-auto max-w-xl">
-        <div className="mb-6 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between sm:mb-6">
           <button
             type="button"
             onClick={onBackHome}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-2 -ml-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-4 w-4" />
             Back to Home
           </button>
           <BrandLogo size="sm" />
         </div>
 
-        {/* 4 Dedicated Role Portal Switcher + Track Approval */}
-        <div className="grid grid-cols-4 gap-2">
-          {(['founder', 'institute', 'teacher', 'student'] as PortalTab[]).map((roleKey) => {
-            const Icon = PORTAL_META[roleKey].icon;
-            const active = !showTrackerPanel && portal === roleKey;
-            return (
-              <button
-                key={roleKey}
-                type="button"
-                onClick={() => {
-                  setShowTrackerPanel(false);
-                  setPortal(roleKey);
-                  setMode('login');
-                  setEmail('');
-                  setPassword('');
-                  setError('');
-                  setPendingStatus(null);
-                }}
-                className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 text-xs font-semibold transition ${
-                  active
-                    ? 'border-slate-900 bg-slate-900 text-white dark:border-blue-600 dark:bg-blue-600'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{PORTAL_META[roleKey].label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Public Role Portal Switcher (Founder login is accessible exclusively from the side menu drawer) */}
+        {portal !== 'founder' && (
+          <div className="keep-grid-cols grid grid-cols-3 gap-2">
+            {(['institute', 'teacher', 'student'] as PortalTab[]).map((roleKey) => {
+              const Icon = PORTAL_META[roleKey].icon;
+              const active = !showTrackerPanel && portal === roleKey;
+              return (
+                <button
+                  key={roleKey}
+                  type="button"
+                  onClick={() => {
+                    setShowTrackerPanel(false);
+                    setPortal(roleKey);
+                    setMode('login');
+                    setEmail('');
+                    setPassword('');
+                    setError('');
+                    setPendingStatus(null);
+                  }}
+                  className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-xs font-semibold transition active:scale-[0.98] ${
+                    active
+                      ? 'border-slate-900 bg-slate-900 text-white dark:border-blue-600 dark:bg-blue-600'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span className="truncate">{PORTAL_META[roleKey].label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-        <div className="mt-2.5 flex justify-end">
-          <button
-            type="button"
-            onClick={() => setShowTrackerPanel((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
-              showTrackerPanel
-                ? 'border-blue-600 bg-blue-600 text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Search className="h-3.5 w-3.5" />
-            {showTrackerPanel ? 'Back to Portal Login' : 'Track Approval by Tracking ID'}
-          </button>
-        </div>
+        {portal !== 'founder' && (
+          <div className="mt-2.5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowTrackerPanel((v) => !v)}
+              className={`inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition whitespace-nowrap sm:w-auto ${
+                showTrackerPanel
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Search className="h-3.5 w-3.5" />
+              {showTrackerPanel ? 'Back to Portal Login' : 'Track Approval by Tracking ID'}
+            </button>
+          </div>
+        )}
 
+        <ViewTransition
+          transitionKey={`${portal}:${mode}:${showTrackerPanel ? 'tracker' : 'form'}`}
+          variant="slide-x"
+        >
         {showTrackerPanel ? (
           <div className="mt-4">
             <ApprovalTrackerSection
@@ -653,8 +680,8 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
           </div>
         ) : (
         /* Portal Card */
-        <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
-          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+        <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+          <h1 className="font-display text-xl font-bold text-slate-900 sm:text-2xl dark:text-white">
             {portal === 'student' && mode === 'parent' ? 'Parent Login' : `${meta.label} Portal`}
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
@@ -1035,34 +1062,121 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
                         required
                         value={instituteName}
                         onChange={(e) => setInstituteName(e.target.value)}
-                        placeholder="School or academy name"
+                        placeholder="School, coaching center, or academy name"
                         className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                       />
                     </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Teaching Mode *
+                      </label>
+                      <div className="mt-1 grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: 'online', label: 'Online Only', hint: 'Meet + Live Board' },
+                            { id: 'offline', label: 'Offline Campus', hint: 'Smart Board + Tracking' },
+                            { id: 'both', label: 'Both (Hybrid)', hint: 'Online & Campus' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setTeachingMode(opt.id)}
+                            className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                              teachingMode === opt.id
+                                ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-200'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            <div className="text-xs font-semibold">{opt.label}</div>
+                            <div className="text-[10px] opacity-75">{opt.hint}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                          Phone
+                          {teachingMode === 'online' ? 'Contact Phone (Optional)' : 'Campus Phone *'}
                         </label>
                         <input
                           type="tel"
+                          required={teachingMode !== 'online'}
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
+                          placeholder={teachingMode === 'online' ? '+91 ...' : 'Required for campus'}
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                         />
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                          City / Address
+                          {teachingMode === 'online' ? 'City / Timezone (Optional)' : 'Physical Campus Address *'}
                         </label>
                         <input
                           type="text"
+                          required={teachingMode !== 'online'}
                           value={address}
                           onChange={(e) => setAddress(e.target.value)}
+                          placeholder={
+                            teachingMode === 'online'
+                              ? 'City or online region'
+                              : 'Full campus street & city'
+                          }
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                         />
                       </div>
                     </div>
+
+                    {teachingMode !== 'online' ? (
+                      <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 dark:border-indigo-900/60 dark:bg-indigo-950/20">
+                        <p className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                          Offline Campus & Smart Board Details
+                        </p>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                              Classrooms / Halls
+                            </label>
+                            <input
+                              type="text"
+                              value={campusRooms}
+                              onChange={(e) => setCampusRooms(e.target.value)}
+                              placeholder="e.g. 6 Rooms, Hall A & B"
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                              Campus Timings
+                            </label>
+                            <input
+                              type="text"
+                              value={campusTimings}
+                              onChange={(e) => setCampusTimings(e.target.value)}
+                              placeholder="e.g. Mon–Sat 8:00 AM – 4:00 PM"
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                            />
+                          </div>
+                        </div>
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={smartBoardEnabled}
+                            onChange={(e) => setSmartBoardEnabled(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                          />
+                          <span>
+                            Keep Smart Whiteboard enabled for classroom Smart Board / Projector teaching
+                          </span>
+                        </label>
+                      </div>
+                    ) : (
+                      <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+                        Online mode uses live Google Meet classrooms, collaborative Smart Whiteboard, digital attendance, homework, and fee tracking.
+                      </p>
+                    )}
                   </>
                 )}
 
@@ -1352,6 +1466,7 @@ export const AuthPortals: React.FC<AuthPortalsProps> = ({
           </>
         </div>
         )}
+        </ViewTransition>
       </div>
 
       <PrivacyPolicyModal open={showPrivacyModal} onClose={() => setShowPrivacyModal(false)} />

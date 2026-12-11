@@ -11,10 +11,12 @@ export const DATA_DIR = path.resolve(__dirname, '..', 'data');
 export const RECORDINGS_DIR = path.join(DATA_DIR, 'recordings');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const APPROVAL_DOCS_DIR = path.join(DATA_DIR, 'approval_docs');
+export const SCHOLARSHIP_DOCS_DIR = path.join(DATA_DIR, 'scholarship_docs');
 
 fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(APPROVAL_DOCS_DIR, { recursive: true });
+fs.mkdirSync(SCHOLARSHIP_DOCS_DIR, { recursive: true });
 
 const DB_PATH = path.join(DATA_DIR, 'deskboard.db');
 
@@ -854,7 +856,7 @@ db.exec(`
     card_no TEXT UNIQUE NOT NULL,
     verification_code TEXT UNIQUE NOT NULL,
     user_id TEXT NOT NULL,
-    card_role TEXT NOT NULL CHECK(card_role IN ('student', 'teacher')),
+    card_role TEXT NOT NULL CHECK(card_role IN ('student', 'teacher', 'institute')),
     holder_name TEXT NOT NULL,
     holder_email TEXT NOT NULL DEFAULT '',
     photo_url TEXT NOT NULL DEFAULT '',
@@ -874,6 +876,86 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_official_id_cards_user ON official_id_cards(user_id, issued_at DESC);
   CREATE INDEX IF NOT EXISTS idx_official_id_cards_inst ON official_id_cards(institute_id, card_role);
   CREATE INDEX IF NOT EXISTS idx_official_id_cards_role ON official_id_cards(card_role, issued_at DESC);
+
+  CREATE TABLE IF NOT EXISTS plan_inquiries (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    institute_id TEXT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    institute_name TEXT NOT NULL DEFAULT '',
+    plan_id TEXT NOT NULL DEFAULT '',
+    plan_name TEXT NOT NULL,
+    plan_price TEXT NOT NULL DEFAULT '',
+    preferred_channel TEXT NOT NULL DEFAULT 'whatsapp',
+    message TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    assigned_plan TEXT NOT NULL DEFAULT '',
+    founder_notes TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_plan_inquiries_status ON plan_inquiries(status, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS trial_bookings (
+    id TEXT PRIMARY KEY,
+    session_date TEXT NOT NULL,
+    slot_id TEXT NOT NULL,
+    session_title TEXT NOT NULL,
+    session_time TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'online',
+    attendee_name TEXT NOT NULL,
+    attendee_email TEXT NOT NULL,
+    attendee_phone TEXT NOT NULL DEFAULT '',
+    role_interest TEXT NOT NULL DEFAULT 'student',
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'confirmed',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_trial_bookings_slot ON trial_bookings(session_date, slot_id, status);
+  CREATE INDEX IF NOT EXISTS idx_trial_bookings_created ON trial_bookings(created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS scholarship_applications (
+    id TEXT PRIMARY KEY,
+    application_code TEXT UNIQUE NOT NULL,
+    award_code TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'student_application' CHECK(source IN ('student_application', 'founder_direct')),
+    student_uid TEXT,
+    student_name TEXT NOT NULL,
+    student_email TEXT NOT NULL DEFAULT '',
+    student_phone TEXT NOT NULL DEFAULT '',
+    guardian_name TEXT NOT NULL DEFAULT '',
+    date_of_birth TEXT NOT NULL DEFAULT '',
+    institute_or_school TEXT NOT NULL DEFAULT '',
+    grade_or_course TEXT NOT NULL DEFAULT '',
+    previous_percentage REAL NOT NULL DEFAULT 0,
+    annual_family_income INTEGER NOT NULL DEFAULT 0,
+    caste_category TEXT NOT NULL DEFAULT '',
+    sub_caste TEXT NOT NULL DEFAULT '',
+    nadakacheri_rd_number TEXT NOT NULL DEFAULT '',
+    certificate_type TEXT NOT NULL DEFAULT 'Income & Caste Certificate',
+    issuing_taluk_district TEXT NOT NULL DEFAULT '',
+    aadhaar_masked TEXT NOT NULL DEFAULT '',
+    income_caste_doc_file TEXT NOT NULL DEFAULT '',
+    income_caste_doc_name TEXT NOT NULL DEFAULT '',
+    aadhaar_doc_file TEXT NOT NULL DEFAULT '',
+    aadhaar_doc_name TEXT NOT NULL DEFAULT '',
+    statement_of_need TEXT NOT NULL DEFAULT '',
+    nadakacheri_status TEXT NOT NULL DEFAULT 'pending' CHECK(nadakacheri_status IN ('pending', 'verified', 'mismatch')),
+    aadhaar_verified INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'nadakacheri_verifying', 'approved', 'rejected', 'info_requested')),
+    granted_waiver_pct INTEGER NOT NULL DEFAULT 0,
+    granted_monthly_waiver INTEGER NOT NULL DEFAULT 0,
+    validity_label TEXT NOT NULL DEFAULT '',
+    founder_notes TEXT NOT NULL DEFAULT '',
+    reviewed_by_name TEXT NOT NULL DEFAULT '',
+    reviewed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_scholarships_status ON scholarship_applications(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_scholarships_code ON scholarship_applications(application_code);
 `);
 
 // Safe migrations for columns added to pre-existing SQLite tables
@@ -901,6 +983,85 @@ ensureColumn('users', 'privacy_accepted_at INTEGER');
 ensureColumn('institutes', 'is_suspended INTEGER NOT NULL DEFAULT 0');
 ensureColumn('institutes', "suspension_reason TEXT NOT NULL DEFAULT ''");
 ensureColumn('login_approval_requests', "tracking_id TEXT NOT NULL DEFAULT ''");
+ensureColumn('official_id_cards', "invalidation_reason TEXT NOT NULL DEFAULT ''");
+ensureColumn('official_id_cards', 'invalidated_at INTEGER');
+ensureColumn('institutes', "teaching_mode TEXT NOT NULL DEFAULT 'both'");
+ensureColumn('institutes', "campus_rooms TEXT NOT NULL DEFAULT ''");
+ensureColumn('institutes', "campus_timings TEXT NOT NULL DEFAULT ''");
+ensureColumn('institutes', 'smart_board_enabled INTEGER NOT NULL DEFAULT 1');
+ensureColumn('classrooms', "class_mode TEXT NOT NULL DEFAULT 'online'");
+ensureColumn('classrooms', "room_location TEXT NOT NULL DEFAULT ''");
+ensureColumn('classrooms', "batch_timing TEXT NOT NULL DEFAULT ''");
+ensureColumn('classrooms', 'smart_board_mode INTEGER NOT NULL DEFAULT 1');
+
+// Safe one-time migration: widen official_id_cards.card_role CHECK constraint to include 'institute'
+(() => {
+  const tableRow: any = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'official_id_cards'")
+    .get();
+  if (tableRow?.sql && !String(tableRow.sql).includes("'institute'")) {
+    const migrate = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE official_id_cards_v2 (
+          id TEXT PRIMARY KEY,
+          card_no TEXT UNIQUE NOT NULL,
+          verification_code TEXT UNIQUE NOT NULL,
+          user_id TEXT NOT NULL,
+          card_role TEXT NOT NULL CHECK(card_role IN ('student', 'teacher', 'institute')),
+          holder_name TEXT NOT NULL,
+          holder_email TEXT NOT NULL DEFAULT '',
+          photo_url TEXT NOT NULL DEFAULT '',
+          institute_id TEXT,
+          institute_name TEXT NOT NULL DEFAULT 'EDU by DeenJourney',
+          department_or_grade TEXT NOT NULL DEFAULT '',
+          designation_or_roll TEXT NOT NULL DEFAULT '',
+          emergency_contact TEXT NOT NULL DEFAULT '',
+          blood_group TEXT NOT NULL DEFAULT '',
+          valid_from TEXT NOT NULL DEFAULT '',
+          valid_until TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+          issued_by_uid TEXT NOT NULL,
+          issued_by_name TEXT NOT NULL,
+          issued_at INTEGER NOT NULL,
+          invalidation_reason TEXT NOT NULL DEFAULT '',
+          invalidated_at INTEGER
+        );
+        INSERT INTO official_id_cards_v2 (
+          id, card_no, verification_code, user_id, card_role, holder_name, holder_email,
+          photo_url, institute_id, institute_name, department_or_grade, designation_or_roll,
+          emergency_contact, blood_group, valid_from, valid_until, status,
+          issued_by_uid, issued_by_name, issued_at, invalidation_reason, invalidated_at
+        )
+        SELECT
+          id, card_no, verification_code, user_id, card_role, holder_name, holder_email,
+          photo_url, institute_id, institute_name, department_or_grade, designation_or_roll,
+          emergency_contact, blood_group, valid_from, valid_until, status,
+          issued_by_uid, issued_by_name, issued_at,
+          COALESCE(invalidation_reason, ''), invalidated_at
+        FROM official_id_cards;
+        DROP TABLE official_id_cards;
+        ALTER TABLE official_id_cards_v2 RENAME TO official_id_cards;
+        CREATE INDEX IF NOT EXISTS idx_official_id_cards_user ON official_id_cards(user_id, issued_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_official_id_cards_inst ON official_id_cards(institute_id, card_role);
+        CREATE INDEX IF NOT EXISTS idx_official_id_cards_role ON official_id_cards(card_role, issued_at DESC);
+      `);
+    });
+    migrate();
+  }
+})();
+
+export function invalidateUserIdCards(userId: string, reason: string): number {
+  if (!userId) return 0;
+  const cleanReason = String(reason || 'Account no longer active').trim().slice(0, 240);
+  const info = db
+    .prepare(
+      `UPDATE official_id_cards
+       SET status = 'revoked', invalidation_reason = ?, invalidated_at = ?
+       WHERE user_id = ? AND status = 'active'`
+    )
+    .run(cleanReason, Date.now(), userId);
+  return Number(info.changes || 0);
+}
 
 db.exec(
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_parent_access_key ON users(parent_access_key) WHERE parent_access_key IS NOT NULL'
